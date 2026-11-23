@@ -353,7 +353,7 @@ constexpr size_t FIXED_PALETTE_COUNT = DYNAMIC_PALETTE_COUNT + FASTLED_PALETTE_C
 #define BTN_TYPE_TOUCH_SWITCH     9
 
 //Ethernet board types
-#define WLED_NUM_ETH_TYPES        17
+#define WLED_NUM_ETH_TYPES        18
 
 
 #define WLED_ETH_NONE              0
@@ -373,6 +373,7 @@ constexpr size_t FIXED_PALETTE_COUNT = DYNAMIC_PALETTE_COUNT + FASTLED_PALETTE_C
 #define WLED_ETH_QUINLED_V4_UNOQUAD  14
 #define WLED_ETH_QUINLED_V4_OCTA     15
 #define WLED_ETH_DOMRAEM_ETHV1       16
+#define WLED_ETH_WESP32_RTL8201      17
 
 
 //Hue error codes
