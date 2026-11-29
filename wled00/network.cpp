@@ -281,8 +281,10 @@ IPAddress resolveHostname(const String &hostname, bool useMDNS) {
       if (pos > 0) mDNSname.remove(pos); // remove .local domain if present (and anything following it)
       if (mDNSname.indexOf('.') < 0) clnt = MDNS.queryHost(mDNSname.c_str());
     }
-    #endif
     if (clnt == IPAddress()) WiFi.hostByName(hostname.c_str(), clnt); // use full hostname if MDNS failed
+    #else
+    WiFi.hostByName(hostname.c_str(), clnt, 750); // use full hostname if MDNS failed
+    #endif
   }
   return clnt;
 }
@@ -500,7 +502,8 @@ void WiFiEvent(WiFiEvent_t event)
       break;
     case ARDUINO_EVENT_WIFI_STA_GOT_IP:
       wasConnected = true;
-      DEBUG_PRINT(F("WiFi-E: IP address: ")); DEBUG_PRINTLN(Network.localIP());
+      DEBUG_PRINT(F("WiFi-E: IP address: ")); DEBUG_PRINT(Network.localIP());
+      DEBUG_PRINT(F(" @ ")); DEBUG_PRINT(millis()/1000); DEBUG_PRINTLN('s');
       break;
     case ARDUINO_EVENT_WIFI_STA_CONNECTED:
       // followed by IDLE and SCAN_DONE

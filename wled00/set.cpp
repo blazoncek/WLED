@@ -550,7 +550,7 @@ void handleSettingsSet(AsyncWebServerRequest *request, byte subPage)
     if (ntpEnabled && WLED_CONNECTED) {
       ntpUdp.stop();
       ntpConnected = ntpUdp.begin(ntpLocalPort);
-      ntpLastSyncTime = NTP_NEVER; // force new NTP query
+      ntpNextSyncTime = 0UL; // force new NTP query
     }
 
     longitude = request->arg(F("LN")).toFloat();

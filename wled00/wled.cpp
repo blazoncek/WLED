@@ -169,8 +169,8 @@ void WLED::loop()
   //millis() rolls over every 50 days
   if (lastMqttReconnectAttempt > millis()) {
     rolloverMillis++;
-    lastMqttReconnectAttempt = 0;
-    ntpLastSyncTime = NTP_NEVER;  // force new NTP query
+    lastMqttReconnectAttempt = 0UL;
+    ntpNextSyncTime = 0UL;  // force new NTP query
     strip.restartRuntime();
   }
   if (millis() - lastMqttReconnectAttempt > 30000 || lastMqttReconnectAttempt == 0) { // lastMqttReconnectAttempt==0 forces immediate broadcast
@@ -349,7 +349,7 @@ void WLED::loop()
     #ifndef WLED_DISABLE_ESPNOW
     DEBUG_PRINTF_P(PSTR("ESP-NOW state: %u\n"),        statusESPNow);
     #endif
-    DEBUG_PRINTF_P(PSTR("NTP last sync: %lus\n"),      ntpLastSyncTime/1000);
+    DEBUG_PRINTF_P(PSTR("NTP sync in %d:%02d:%02d\n"), ((ntpNextSyncTime-millis())/3600000)%24, ((ntpNextSyncTime-millis())/60000)%60, ((ntpNextSyncTime-millis())/1000)%60);
     DEBUG_PRINTF_P(PSTR("Client IP: %u.%u.%u.%u\n"),   Network.localIP()[0], Network.localIP()[1], Network.localIP()[2], Network.localIP()[3]);
     if (loops > 0) { // avoid division by zero
       DEBUG_PRINTF_P(PSTR("Loops/sec: %u\n"),          loops / 30);

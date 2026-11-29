@@ -5,6 +5,7 @@
 static void sendNTPPacket();
 static bool checkNTPResponse();
 
+static unsigned long ntpPacketSentTime = 0UL;
 
 // WARNING: may cause errors in sunset calculations on ESP8266, see #3400
 // building with `-D WLED_USE_REAL_MATH` will prevent those errors at the expense of flash and RAM
@@ -336,33 +337,37 @@ void handleTime() {
 
 void handleNetworkTime()
 {
-  if (ntpEnabled && ntpConnected && millis() - ntpLastSyncTime > (1000*NTP_SYNC_INTERVAL) && WLED_CONNECTED)
-  {
-    if (millis() - ntpPacketSentTime > 30000)
-    {
+  unsigned long now = millis();
+  // is it time to send NTP request?
+  if (ntpEnabled && ntpConnected && now > ntpNextSyncTime && WLED_CONNECTED) {
+    // did millis() overflow yet?
+    if (ntpNextSyncTime && ntpNextSyncTime < (1000*NTP_SYNC_INTERVAL) && millis() > (1000*NTP_SYNC_INTERVAL)) return;
+
+    // did enough time pass since last attempt (or is this the first call)
+    if (!ntpPacketSentTime || now - ntpPacketSentTime > 30000UL) {
       #ifdef ARDUINO_ARCH_ESP32   // I had problems using udp.flush() on 8266
       do { ntpUdp.flush(); } while (ntpUdp.parsePacket() > 0); // discard any existing packets
       #endif
       sendNTPPacket();
-      ntpPacketSentTime = millis();
+      ntpPacketSentTime = now;
+    } else if (!ntpNextSyncTime && ntpPacketSentTime) {
+      // if next sync time is 0 (reset or millis() rollover), reset packet sent time
+      ntpPacketSentTime = 0;
     }
-    if (checkNTPResponse())
-    {
-      ntpLastSyncTime = millis();
+    if (checkNTPResponse()) {
+      // we've got response and set time, update next request
+      ntpNextSyncTime = now + (1000*NTP_SYNC_INTERVAL);
+      // did we overflow? it doesn't matter, millis() will overflow as well soon, check done above
     }
   }
 }
 
 static void sendNTPPacket()
 {
-  if (!ntpServerIP.fromString(ntpServerName)) //see if server is IP or domain
-  {
-    #ifdef ESP8266
-    WiFi.hostByName(ntpServerName, ntpServerIP, 750);
-    #else
-    WiFi.hostByName(ntpServerName, ntpServerIP);
-    #endif
+  if (!ntpServerIP.fromString(ntpServerName)) { // see if server is IP or FQDN
+    ntpServerIP = resolveHostname(ntpServerName);
   }
+  if (ntpServerIP == IPAddress()) return; // unresolved address/nothing to do
 
   DEBUG_PRINTLN(F("send NTP"));
   byte pbuf[NTP_PACKET_SIZE];
