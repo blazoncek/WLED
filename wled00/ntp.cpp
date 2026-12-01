@@ -343,11 +343,13 @@ void handleNetworkTime()
     // did millis() overflow yet?
     if (ntpNextSyncTime && ntpNextSyncTime < (1000*NTP_SYNC_INTERVAL) && millis() > (1000*NTP_SYNC_INTERVAL)) return;
 
-    #ifdef ARDUINO_ARCH_ESP32   // I had problems using udp.flush() on 8266
-    do { ntpUdp.flush(); } while (ntpUdp.parsePacket() > 0); // discard any existing packets
-    #endif
-    sendNTPPacket();
-    ntpNextSyncTime = now + 10000;  // postpone sending another packet for 10s
+    // retry every 10s
+    if (now - ntpPacketSentTime > 10000) {
+      #ifdef ARDUINO_ARCH_ESP32   // I had problems using udp.flush() on 8266
+      do { ntpUdp.flush(); } while (ntpUdp.parsePacket() > 0); // discard any existing packets
+      #endif
+      sendNTPPacket();
+    }
 
     if (checkNTPResponse()) {
       // we've got response and set time, update next request
