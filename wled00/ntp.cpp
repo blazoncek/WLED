@@ -343,17 +343,12 @@ void handleNetworkTime()
     // did millis() overflow yet?
     if (ntpNextSyncTime && ntpNextSyncTime < (1000*NTP_SYNC_INTERVAL) && millis() > (1000*NTP_SYNC_INTERVAL)) return;
 
-    // did enough time pass since last attempt (or is this the first call)
-    if (!ntpPacketSentTime || now - ntpPacketSentTime > 30000UL) {
-      #ifdef ARDUINO_ARCH_ESP32   // I had problems using udp.flush() on 8266
-      do { ntpUdp.flush(); } while (ntpUdp.parsePacket() > 0); // discard any existing packets
-      #endif
-      sendNTPPacket();
-      ntpPacketSentTime = now;
-    } else if (!ntpNextSyncTime && ntpPacketSentTime) {
-      // if next sync time is 0 (reset or millis() rollover), reset packet sent time
-      ntpPacketSentTime = 0;
-    }
+    #ifdef ARDUINO_ARCH_ESP32   // I had problems using udp.flush() on 8266
+    do { ntpUdp.flush(); } while (ntpUdp.parsePacket() > 0); // discard any existing packets
+    #endif
+    sendNTPPacket();
+    ntpNextSyncTime = now + 10000;  // postpone sending another packet for 10s
+
     if (checkNTPResponse()) {
       // we've got response and set time, update next request
       ntpNextSyncTime = now + (1000*NTP_SYNC_INTERVAL);
@@ -386,6 +381,8 @@ static void sendNTPPacket()
   ntpUdp.beginPacket(ntpServerIP, 123); //NTP requests are to port 123
   ntpUdp.write(pbuf, NTP_PACKET_SIZE);
   ntpUdp.endPacket();
+
+  ntpPacketSentTime = millis();
 }
 
 static bool isValidNtpResponse(const byte * ntpPacket) {
