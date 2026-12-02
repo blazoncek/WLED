@@ -1,5 +1,95 @@
 #include "wled.h"
 
+#include <Arduino.h>
+#include <atomic>
+#include <memory>
+#include <lwip/dns.h>
+#include <lwip/err.h>
+
+/*
+  AsyncDNS - wrapper class for asynchronous DNS lookups using lwIP
+  by @dedehai, C++ improvements & hardening by @willmmiles
+*/
+class AsyncDNS {
+
+  // C++14 shim
+  #if __cplusplus < 201402L
+  // Really simple C++11 shim for non-array case; implementation from cppreference.com
+  template<class T, class... Args>
+  static std::unique_ptr<T>
+  make_unique(Args&&... args) {
+    return std::unique_ptr<T>(new T(std::forward<Args>(args)...));
+  }
+  #endif
+
+  public:
+  // note: passing the IP as a pointer to query() is not implemented because it is not thread-safe without mutexes
+  //       with the IDF V4 bug external error handling is required anyway or dns can just stay stuck
+  enum class result { Idle, Busy, Success, Error };
+
+  // non-blocking query function to start DNS lookup
+  static std::shared_ptr<AsyncDNS> query(const char* hostname, std::shared_ptr<AsyncDNS> current = {}) {
+    if (!current || (current->_status == result::Busy)) {
+      current.reset(new AsyncDNS());
+    }
+
+    #if __cplusplus >= 201402L
+    using std::make_unique;
+    #endif
+
+    std::unique_ptr<std::shared_ptr<AsyncDNS>> callback_state = make_unique<std::shared_ptr<AsyncDNS> >(current);
+    if (!callback_state) return {};
+
+    current->_status = result::Busy;
+    err_t err = dns_gethostbyname(hostname, &current->_raw_addr, _dns_callback, callback_state.get());
+    if (err == ERR_OK) {
+      current->_status = result::Success; // result already in cache
+    } else if (err == ERR_INPROGRESS) {
+      callback_state.release(); // belongs to the callback now
+    } else {
+      current->_status = result::Error;
+      current->_errorcount++;
+    }
+    return current;
+  }
+
+  // get the IP once Success is returned
+  const IPAddress getIP() {
+    if (_status != result::Success) return IPAddress(0,0,0,0);
+    #ifdef ARDUINO_ARCH_ESP32
+      return IPAddress(_raw_addr.u_addr.ip4.addr);
+    #else
+      return IPAddress(_raw_addr.addr);
+    #endif
+  }
+
+  void reset() { _errorcount = 0; } // reset status and error count
+  const result status() { return _status; }
+  const uint16_t getErrorCount() { return _errorcount; }
+
+  private:
+  ip_addr_t _raw_addr;
+  std::atomic<result> _status { result::Idle };
+  uint16_t _errorcount = 0;
+
+  AsyncDNS(){}; // may not be explicitly instantiated - use query()
+
+  // callback for dns_gethostbyname(), called when lookup is complete or timed out
+  static void _dns_callback(const char *name, const ip_addr_t *ipaddr, void *arg) {
+    std::shared_ptr<AsyncDNS>* instance_ptr = reinterpret_cast<std::shared_ptr<AsyncDNS>*>(arg);
+    AsyncDNS& instance = **instance_ptr;
+    if (ipaddr) {
+      instance._raw_addr = *ipaddr;
+      instance._status = result::Success;
+    } else {
+      instance._status = result::Error; // note: if query timed out (~5s), DNS lookup is broken until WiFi connection is reset (IDF V4 bug)
+      instance._errorcount++;
+    }
+    delete instance_ptr;
+  }
+};
+
+
 #if defined(ARDUINO_ARCH_ESP32) && defined(WLED_USE_ETHERNET)
 // The following six pins are neither configurable nor
 // can they be re-assigned through IOMUX / GPIO matrix.
@@ -271,20 +361,65 @@ int getSignalQuality(int rssi)
 
 
 IPAddress resolveHostname(const String &hostname, bool useMDNS) {
-  IPAddress clnt;
+  IPAddress clnt{0,0,0,0};
+
+  if (clnt.fromString(hostname)) {
+    DEBUG_PRINT(F("Host as IP ")); DEBUG_PRINTLN(hostname);
+    return clnt;
+  }
+
   if (Network.isConnected() && hostname.length() > 0) {
     #ifdef ARDUINO_ARCH_ESP32
     if (mDNSenabled && useMDNS) {
+      #ifdef WLED_DEBUG
+      unsigned long start = millis();
+      #endif    
+      DEBUG_PRINT(F("mDNS resolving ")); DEBUG_PRINTLN(hostname);
       String mDNSname = hostname;
       mDNSname.toLowerCase(); // make sure we have a lowercase hostname
       int pos = mDNSname.indexOf(F(".local"));
       if (pos > 0) mDNSname.remove(pos); // remove .local domain if present (and anything following it)
       if (mDNSname.indexOf('.') < 0) clnt = MDNS.queryHost(mDNSname.c_str());
+      DEBUG_PRINTF_P(PSTR(" took %lums\n"), millis()-start);
+      if (clnt != (uint32_t)0) return clnt;
     }
-    if (clnt == IPAddress()) WiFi.hostByName(hostname.c_str(), clnt); // use full hostname if MDNS failed
+    //WiFi.hostByName(hostname.c_str(), clnt); // use full hostname if MDNS failed
     #else
-    WiFi.hostByName(hostname.c_str(), clnt, 750); // use full hostname if MDNS failed
+    //WiFi.hostByName(hostname.c_str(), clnt, 750); // use full hostname if MDNS failed
     #endif
+
+    static std::shared_ptr<AsyncDNS> DNSlookup;
+    AsyncDNS::result res = DNSlookup ? DNSlookup->status() : AsyncDNS::result::Idle;
+    switch (res) {
+      case AsyncDNS::result::Idle:
+        DEBUG_PRINTF_P(PSTR("DNS query for: %s\n"), hostname.c_str());
+        DEBUG_PRINTF_P(PSTR(" started at %lums\n"), millis());
+        DNSlookup = AsyncDNS::query(hostname.c_str(), DNSlookup); // start dnslookup asynchronously
+        break;
+
+      case AsyncDNS::result::Busy:
+        DEBUG_PRINTLN(F("DNS busy."));
+        break; // still in progress
+
+      case AsyncDNS::result::Success:
+        DEBUG_PRINTF_P(PSTR("DNS resolved to: %s\n"), DNSlookup->getIP().toString().c_str());
+        DEBUG_PRINTF_P(PSTR(" finished at %lums\n"), millis());
+        clnt = DNSlookup->getIP();
+        DNSlookup.reset(); // reset error counter
+        break;
+
+      case AsyncDNS::result::Error:
+        DEBUG_PRINTLN(F("DNS query failed"));
+        if (DNSlookup->getErrorCount() > 6) {
+          // after 6 failed attempts (30min), reset network connection as dns is probably stuck (TODO: IDF bug, should be fixed in V5)
+          if (offMode) forceReconnect = true; // do not disturb while LEDs are running
+          DNSlookup.reset();
+        } else {
+          // Retry
+          DNSlookup = AsyncDNS::query(hostname.c_str(), DNSlookup);
+        }
+        break;
+    }
   }
   return clnt;
 }

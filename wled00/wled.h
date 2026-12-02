@@ -9,7 +9,7 @@
 
 // version code in format yymmddb (b = daily build)
 #ifndef AUTOBUILD
-#define VERSION 2612011
+#define VERSION 2612020
 #else
 #define VERSION BUILD
 #endif
@@ -719,7 +719,6 @@ constexpr uint16_t ntpLocalPort = 2390;
 WLED_GLOBAL bool ntpConnected _INIT(false);
 WLED_GLOBAL time_t localTime _INIT(0);
 WLED_GLOBAL unsigned long ntpNextSyncTime _INIT(0UL);
-WLED_GLOBAL IPAddress ntpServerIP;
 WLED_GLOBAL uint16_t rolloverMillis _INIT(0);
 WLED_GLOBAL float longitude _INIT(WLED_LON);
 WLED_GLOBAL float latitude _INIT(WLED_LAT);

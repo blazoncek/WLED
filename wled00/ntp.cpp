@@ -5,8 +5,6 @@
 static void sendNTPPacket();
 static bool checkNTPResponse();
 
-static unsigned long ntpPacketSentTime = 0UL;
-
 // WARNING: may cause errors in sunset calculations on ESP8266, see #3400
 // building with `-D WLED_USE_REAL_MATH` will prevent those errors at the expense of flash and RAM
 
@@ -14,7 +12,9 @@ static unsigned long ntpPacketSentTime = 0UL;
  * Acquires time from NTP server
  */
 
- static byte lastTimerMinute = 0;
+static unsigned long ntpPacketSentTime = 0UL;
+static byte lastTimerMinute = 0;
+static IPAddress ntpServerIP{0,0,0,0};
 
 //#define WLED_DEBUG_NTP
 #define NTP_SYNC_INTERVAL 42000UL //Get fresh NTP time about twice per day
@@ -361,12 +361,10 @@ void handleNetworkTime()
 
 static void sendNTPPacket()
 {
-  if (!ntpServerIP.fromString(ntpServerName)) { // see if server is IP or FQDN
-    ntpServerIP = resolveHostname(ntpServerName);
-  }
-  if (ntpServerIP == IPAddress()) return; // unresolved address/nothing to do
+  ntpServerIP = resolveHostname(ntpServerName);
+  if (!ntpServerIP.isV4() || ntpServerIP == (uint32_t)0) return; // unresolved address/nothing to do
 
-  DEBUG_PRINTLN(F("send NTP"));
+  DEBUG_PRINT(F("send NTP to ")); DEBUG_PRINTLN(ntpServerIP);
   byte pbuf[NTP_PACKET_SIZE];
   memset(pbuf, 0, NTP_PACKET_SIZE);
 
