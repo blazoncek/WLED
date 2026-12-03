@@ -544,7 +544,7 @@ bool deserializeConfig(JsonObject doc, bool fromFS) {
       PinManager::deallocateMultiplePins(i2c, 2, PinOwner::HW_I2C);
       i2c_sda = hw_sda_pin;
       i2c_scl = hw_scl_pin;
-      rebootNeeded = true;
+      if (!hw_if_i2c.isNull()) rebootNeeded = true;
     }
   } else if (fromFS) {
     // if we couldn't allocate pins, remove them
@@ -583,6 +583,7 @@ bool deserializeConfig(JsonObject doc, bool fromFS) {
       #else
       SPI.begin();  // we can't change SPI pins on ESP8266 (hardwired to sck=14, miso=12, mosi=13)
       #endif
+      if (!hw_if_spi.isNull()) rebootNeeded = true;
     }
     spi_mosi = hw_spi_mosi;
     spi_sclk = hw_spi_sclk;
