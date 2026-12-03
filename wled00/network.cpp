@@ -28,66 +28,74 @@ class AsyncDNS {
   enum class result { Idle, Busy, Success, Error };
 
   // non-blocking query function to start DNS lookup
-  static std::shared_ptr<AsyncDNS> query(const char* hostname, std::shared_ptr<AsyncDNS> current = {}) {
-    if (!current || (current->_status == result::Busy)) {
-      current.reset(new AsyncDNS());
-    }
-
-    #if __cplusplus >= 201402L
-    using std::make_unique;
-    #endif
-
-    std::unique_ptr<std::shared_ptr<AsyncDNS>> callback_state = make_unique<std::shared_ptr<AsyncDNS> >(current);
-    if (!callback_state) return {};
-
-    current->_status = result::Busy;
-    err_t err = dns_gethostbyname(hostname, &current->_raw_addr, _dns_callback, callback_state.get());
-    if (err == ERR_OK) {
-      current->_status = result::Success; // result already in cache
-    } else if (err == ERR_INPROGRESS) {
-      callback_state.release(); // belongs to the callback now
-    } else {
-      current->_status = result::Error;
-      current->_errorcount++;
-    }
-    return current;
-  }
+  static std::shared_ptr<AsyncDNS> query(const char* hostname, std::shared_ptr<AsyncDNS> current = {});
 
   // get the IP once Success is returned
-  const IPAddress getIP() {
-    if (_status != result::Success) return IPAddress(0,0,0,0);
-    #ifdef ARDUINO_ARCH_ESP32
-      return IPAddress(_raw_addr.u_addr.ip4.addr);
-    #else
-      return IPAddress(_raw_addr.addr);
-    #endif
-  }
-
-  void reset() { _errorcount = 0; } // reset status and error count
-  const result status() { return _status; }
-  const uint16_t getErrorCount() { return _errorcount; }
+  const IPAddress getIP() const;
+  inline void  resetErrorCount() { _errorcount = 0; }
+  inline const result status() const { return _status; }
+  inline const uint16_t getErrorCount() const { return _errorcount; }
 
   private:
   ip_addr_t _raw_addr;
-  std::atomic<result> _status { result::Idle };
-  uint16_t _errorcount = 0;
+  std::atomic<result> _status;
+  uint16_t _errorcount;
 
-  AsyncDNS(){}; // may not be explicitly instantiated - use query()
+  AsyncDNS() : _status(result::Idle), _errorcount(0) {}; // may not be explicitly instantiated - use query()
 
   // callback for dns_gethostbyname(), called when lookup is complete or timed out
-  static void _dns_callback(const char *name, const ip_addr_t *ipaddr, void *arg) {
-    std::shared_ptr<AsyncDNS>* instance_ptr = reinterpret_cast<std::shared_ptr<AsyncDNS>*>(arg);
-    AsyncDNS& instance = **instance_ptr;
-    if (ipaddr) {
-      instance._raw_addr = *ipaddr;
-      instance._status = result::Success;
-    } else {
-      instance._status = result::Error; // note: if query timed out (~5s), DNS lookup is broken until WiFi connection is reset (IDF V4 bug)
-      instance._errorcount++;
-    }
-    delete instance_ptr;
-  }
+  static void _dns_callback(const char *name, const ip_addr_t *ipaddr, void *arg);
 };
+
+// non-blocking query function to start DNS lookup
+std::shared_ptr<AsyncDNS> AsyncDNS::query(const char* hostname, std::shared_ptr<AsyncDNS> current) {
+  if (!current || (current->_status == result::Busy)) {
+    current.reset(new AsyncDNS());
+  }
+
+  #if __cplusplus >= 201402L
+  using std::make_unique;
+  #endif
+
+  std::unique_ptr<std::shared_ptr<AsyncDNS>> callback_state = make_unique<std::shared_ptr<AsyncDNS>>(current);
+  if (!callback_state) return {};
+
+  current->_status = result::Busy;
+  err_t err = dns_gethostbyname(hostname, &current->_raw_addr, _dns_callback, callback_state.get());
+  if (err == ERR_OK) {
+    current->_status = result::Success; // result already in cache
+  } else if (err == ERR_INPROGRESS) {
+    callback_state.release(); // belongs to the callback now
+  } else {
+    current->_status = result::Error;
+    current->_errorcount++;
+  }
+  return current;
+}
+
+// get the IP once Success is returned
+const IPAddress AsyncDNS::getIP() const {
+  if (_status != result::Success) return IPAddress(0,0,0,0);
+  #ifdef ARDUINO_ARCH_ESP32
+    return IPAddress(_raw_addr.u_addr.ip4.addr);
+  #else
+    return IPAddress(_raw_addr.addr);
+  #endif
+}
+
+// callback for dns_gethostbyname(), called when lookup is complete or timed out
+void AsyncDNS::_dns_callback(const char *name, const ip_addr_t *ipaddr, void *arg) {
+  std::shared_ptr<AsyncDNS>* instance_ptr = reinterpret_cast<std::shared_ptr<AsyncDNS>*>(arg);
+  AsyncDNS& instance = **instance_ptr;
+  if (ipaddr) {
+    instance._raw_addr = *ipaddr;
+    instance._status = result::Success;
+  } else {
+    instance._status = result::Error; // note: if query timed out (~5s), DNS lookup is broken until WiFi connection is reset (IDF V4 bug)
+    instance._errorcount++;
+  }
+  delete instance_ptr;
+}
 
 
 #if defined(ARDUINO_ARCH_ESP32) && defined(WLED_USE_ETHERNET)
@@ -405,7 +413,7 @@ IPAddress resolveHostname(const String &hostname, bool useMDNS) {
         DEBUG_PRINTF_P(PSTR("DNS resolved to: %s\n"), DNSlookup->getIP().toString().c_str());
         DEBUG_PRINTF_P(PSTR(" finished at %lums\n"), millis());
         clnt = DNSlookup->getIP();
-        DNSlookup.reset(); // reset error counter
+        DNSlookup.reset(); // release shared pointer
         break;
 
       case AsyncDNS::result::Error:
@@ -413,7 +421,7 @@ IPAddress resolveHostname(const String &hostname, bool useMDNS) {
         if (DNSlookup->getErrorCount() > 6) {
           // after 6 failed attempts (30min), reset network connection as dns is probably stuck (TODO: IDF bug, should be fixed in V5)
           if (offMode) forceReconnect = true; // do not disturb while LEDs are running
-          DNSlookup.reset();
+          DNSlookup.reset(); // release shared pointer
         } else {
           // Retry
           DNSlookup = AsyncDNS::query(hostname.c_str(), DNSlookup);
@@ -709,9 +717,7 @@ void WiFiEvent(WiFiEvent_t event)
       #ifndef WLED_DISABLE_ESPNOW
       stopESPNow();                   // we are going to (re)start radio so stop ESP-NOW
       #endif
-      if (interfacesInited) {
-        interfacesInited = false;
-      }
+      interfacesInited = false;
       if (isWiFiConfigured()) {
         WiFi.softAPdisconnect(true);  // disengage eventual hidden AP mode
         WiFi.enableSTA(true);         // start connecting to last connected SSID
