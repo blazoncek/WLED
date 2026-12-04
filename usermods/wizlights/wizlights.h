@@ -40,7 +40,7 @@ class WizLightsUsermod : public Usermod {
     // TODO:
     //   Better utilize WLED existing white mixing logic
     void wizSendColor(IPAddress ip, uint32_t color) {
-      UDP.beginPacket(ip, 38899);
+      if (!UDP.beginPacket(ip, 38899)) return;
 
       // If no LED color, turn light off. Note wiz light setting for "Off fade-out" will be applied by the light itself.
       if (color == 0) { 

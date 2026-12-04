@@ -17,10 +17,12 @@ size_t NetworkDebugPrinter::write(uint8_t c) {
     #endif
   }
 
-  debugUdp.beginPacket(debugPrintHostIP, netDebugPrintPort);
-  debugUdp.write(c);
-  debugUdp.endPacket();
-  return 1;
+  if (debugUdp.beginPacket(debugPrintHostIP, netDebugPrintPort)) {
+    debugUdp.write(c);
+    debugUdp.endPacket();
+    return 1;
+  } else
+    return 0;
 }
 
 size_t NetworkDebugPrinter::write(const uint8_t *buf, size_t size) {

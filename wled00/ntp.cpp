@@ -368,19 +368,20 @@ static void sendNTPPacket()
   byte pbuf[NTP_PACKET_SIZE];
   memset(pbuf, 0, NTP_PACKET_SIZE);
 
-  pbuf[0] = 0b11100011;   // LI, Version, Mode
-  pbuf[1] = 0;     // Stratum, or type of clock
-  pbuf[2] = 6;     // Polling Interval
-  pbuf[3] = 0xEC;  // Peer Clock Precision
+  pbuf[ 0] = 0b11100011;  // LI, Version, Mode
+  pbuf[ 1] = 0;           // Stratum, or type of clock
+  pbuf[ 2] = 6;           // Polling Interval
+  pbuf[ 3] = 0xEC;        // Peer Clock Precision
   // 8 bytes of zero for Root Delay & Root Dispersion
-  pbuf[12]  = 49;
-  pbuf[13]  = 0x4E;
-  pbuf[14]  = 49;
-  pbuf[15]  = 52;
+  pbuf[12] = 49;
+  pbuf[13] = 0x4E;
+  pbuf[14] = 49;
+  pbuf[15] = 52;
 
-  ntpUdp.beginPacket(ntpServerIP, 123); //NTP requests are to port 123
-  ntpUdp.write(pbuf, NTP_PACKET_SIZE);
-  ntpUdp.endPacket();
+  if (ntpUdp.beginPacket(ntpServerIP, 123)) { //NTP requests are to port 123
+    ntpUdp.write(pbuf, NTP_PACKET_SIZE);
+    ntpUdp.endPacket();
+  }
 
   ntpPacketSentTime = millis();
 }

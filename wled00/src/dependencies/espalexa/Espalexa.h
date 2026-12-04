@@ -307,13 +307,14 @@ private:
       "USN: uuid:2f402f80-da50-11e1-9b23-%s::upnp:rootdevice\r\n" // _uuid::_deviceType
       "\r\n"),s,escapedMac.c_str(),escapedMac.c_str());
 
-    espalexaUdp.beginPacket(espalexaUdp.remoteIP(), espalexaUdp.remotePort());
-    #ifdef ARDUINO_ARCH_ESP32
-    espalexaUdp.write((uint8_t*)buf, strlen(buf));
-    #else
-    espalexaUdp.write(buf);
-    #endif
-    espalexaUdp.endPacket();                    
+    if (espalexaUdp.beginPacket(espalexaUdp.remoteIP(), espalexaUdp.remotePort())) {
+      #ifdef ARDUINO_ARCH_ESP32
+      espalexaUdp.write((uint8_t*)buf, strlen(buf));
+      #else
+      espalexaUdp.write(buf);
+      #endif
+      espalexaUdp.endPacket();
+    }
   }
 
 public:
