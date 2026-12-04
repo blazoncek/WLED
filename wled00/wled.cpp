@@ -718,8 +718,8 @@ static void _initServers() {
   if (udpPort2 > 0 && udpPort2 != ntpLocalPort && udpPort2 != udpPort && udpPort2 != udpRgbPort) {
     udp2Connected = notifier2Udp.begin(udpPort2);   // no need to do stop(); can do begin() multiple times
   }
-  if (ntpEnabled)
-    ntpConnected = ntpUdp.begin(ntpLocalPort);      // no need to do stop(); can do begin() multiple times
+  // always enable NTP handler as NTP server may be supplied by DHCP
+  ntpConnected = ntpUdp.begin(ntpLocalPort);        // no need to do stop(); can do begin() multiple times
 
   #ifndef WLED_USE_DDP_ONLY
   e131.end();  // call end to clean possible bind to IP address

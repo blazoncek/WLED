@@ -1,6 +1,12 @@
 #include "src/dependencies/timezone/Timezone.h"
 #include "wled.h"
 
+#ifdef ESP8266
+  #include <sntp.h>
+#else
+  #include <esp_sntp.h>
+#endif
+
 // forward declarations
 static void sendNTPPacket();
 static bool checkNTPResponse();
@@ -14,7 +20,6 @@ static bool checkNTPResponse();
 
 static unsigned long ntpPacketSentTime = 0UL;
 static byte lastTimerMinute = 0;
-static IPAddress ntpServerIP{0,0,0,0};
 
 //#define WLED_DEBUG_NTP
 #define NTP_SYNC_INTERVAL 42000UL //Get fresh NTP time about twice per day
@@ -361,7 +366,31 @@ void handleNetworkTime()
 
 static void sendNTPPacket()
 {
-  ntpServerIP = resolveHostname(ntpServerName);
+  IPAddress ntpServerIP{0,0,0,0};
+
+  // Read the NTP server IP populated by DHCP (index 0)
+#ifdef ESP8266
+  const ip_addr_t* ntpAddr = sntp_getserver(0);
+  if (ntpPreferDHCP && ntpAddr != nullptr && !ip_addr_isany(ntpAddr)) {
+    ntpServerIP = IPAddress(ip4_addr_get_u32(ip_2_ip4(ntpAddr)));
+    DEBUG_PRINT(F("DHCP NTP Server received: "));
+    DEBUG_PRINTLN(ntpServerIP);
+  } else {
+    DEBUG_PRINTLN(F("No NTP server received from DHCP."));
+    ntpServerIP = resolveHostname(ntpServerName);
+  }
+#else
+  const ip_addr_t* ntpAddr = esp_sntp_getserver(0);
+  if (ntpPreferDHCP && ntpAddr != nullptr && !ip_addr_isany(ntpAddr)) {
+    ntpServerIP = IPAddress(ntpAddr->u_addr.ip4.addr);
+    DEBUG_PRINT(F("DHCP NTP Server received: "));
+    DEBUG_PRINTLN(ntpServerIP);
+  } else {
+    DEBUG_PRINTLN(F("No NTP server received from DHCP."));
+    ntpServerIP = resolveHostname(ntpServerName);
+  }
+#endif
+
   if (!ntpServerIP.isV4() || ntpServerIP == (uint32_t)0) return; // unresolved address/nothing to do
 
   DEBUG_PRINT(F("send NTP to ")); DEBUG_PRINTLN(ntpServerIP);

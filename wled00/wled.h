@@ -494,6 +494,7 @@ WLED_GLOBAL int16_t wizMoteButton    _INIT(-1);
   #define WLED_UTC_OFFSET 0
 #endif
 WLED_GLOBAL bool ntpEnabled      _INIT(WLED_NTP_ENABLED); // get internet time. Only required if you use clock overlays or time-activated macros
+WLED_GLOBAL bool ntpPreferDHCP   _INIT(true);             // prefer NTP server supplied by DHCP
 WLED_GLOBAL bool useAMPM         _INIT(false);            // 12h/24h clock format
 WLED_GLOBAL byte currentTimezone _INIT(WLED_TIMEZONE);    // Timezone ID. Refer to timezones array in wled10_ntp.ino
 WLED_GLOBAL int utcOffsetSecs    _INIT(WLED_UTC_OFFSET);  // Seconds to offset from UTC before timzone calculation

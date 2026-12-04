@@ -572,6 +572,7 @@ void getSettingsJS(byte subPage, Print& settingsScript)
     settingsScript.printf_P(PSTR("zones=%s;TZ();"), getTZNamesJSONString().c_str()); // we must fill select box immediately after populating array
     printSetFormCheckbox(settingsScript,PSTR("NT"),ntpEnabled);
     printSetFormValue(settingsScript,PSTR("NS"),ntpServerName);
+    printSetFormCheckbox(settingsScript,PSTR("DH"),ntpPreferDHCP);
     printSetFormCheckbox(settingsScript,PSTR("CF"),!useAMPM);
     printSetFormIndex(settingsScript,PSTR("TZ"),currentTimezone);
     printSetFormValue(settingsScript,PSTR("UO"),utcOffsetSecs);

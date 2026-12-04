@@ -545,14 +545,13 @@ void handleSettingsSet(AsyncWebServerRequest *request, byte subPage)
   {
     ntpEnabled = request->hasArg(F("NT"));
     strlcpy(ntpServerName, request->arg(F("NS")).c_str(), 33);
+    ntpPreferDHCP = request->hasArg(F("DH"));
     useAMPM = !request->hasArg(F("CF"));
     currentTimezone = request->arg(F("TZ")).toInt();
     utcOffsetSecs = request->arg(F("UO")).toInt();
 
     // restart ntp
-    if (ntpEnabled && WLED_CONNECTED) {
-      ntpUdp.stop();
-      ntpConnected = ntpUdp.begin(ntpLocalPort);
+    if (ntpEnabled) {
       ntpNextSyncTime = 0UL; // force new NTP query
     }
 
