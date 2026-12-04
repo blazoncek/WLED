@@ -313,6 +313,11 @@ void BusDigital::setBrightness(uint8_t brightness) {
   Bus::setBrightness(brightness); // sets _bri
 
   _pixelScaling = scaleBri(_bri, _scale); // final brightness
+
+  // some chips have HW current limiter (usually in 16, 32 or 64 steps expressed in mA)
+  // so calculate current limiter step to increase low brightness resolution by utilizing
+  // this limiter (NPB may expect this information in W channel for some RGB chips,
+  // i.e. APA102/HD108; see setPixelColor() above)
   if (hasCurrentLimiter()) {
     auto oldCurrentStep = _currentStep;
     _currentStep = _currentStepMax;  // maximum brightness
