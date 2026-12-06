@@ -6023,7 +6023,25 @@ uint16_t mode_2Dscrollingtext(void) {
   }
 
   if (len == 0) { // fallback if empty segment name: display date and time
-    sprintf_P(text, PSTR("%s %d, %d %d:%02d%s"), monthShortStr(month(localTime)), day(localTime), year(localTime), AmPmHour, minute(localTime), sec);
+    if (countdownMode) {
+      if (countdownTime >= toki.second()) {
+        time_t localCountdownTime = getLocalTimeFromUTC(countdownTime + utcOffsetSecs);
+        long s = countdownTime - toki.second();
+        long d = s / 86400;
+        s -= d * 86400;
+        int h = s / 3600;
+        s -= h * 3600;
+        int m = s / 60;
+        s -= m * 60;
+        sprintf_P(text, PSTR("%ldd %dh %dm %lds until %s %d, %d %d:%02d:%02d"),
+          d, h, m, s,
+          monthShortStr(month(localCountdownTime)), day(localCountdownTime), year(localCountdownTime), hour(localCountdownTime), minute(localCountdownTime), second(localCountdownTime));
+      } else {
+        strcpy_P(text, PSTR("Countdown finished!"));
+      }
+    } else {
+      sprintf_P(text, PSTR("%s %d, %d %d:%02d%s"), monthShortStr(month(localTime)), day(localTime), year(localTime), AmPmHour, minute(localTime), sec);
+    }
   } else {
     size_t i = 0;
     size_t text_pos = 0;

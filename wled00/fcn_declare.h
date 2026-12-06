@@ -144,6 +144,7 @@ void publishMqtt();
 String getTZNamesJSONString();
 void handleTime();
 void handleNetworkTime();
+time_t getLocalTimeFromUTC(time_t utcTime);
 void updateLocalTime();
 void getTimeString(char* out);
 bool checkCountdown();

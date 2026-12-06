@@ -482,11 +482,14 @@ static bool checkNTPResponse()
   return true;
 }
 
+time_t getLocalTimeFromUTC(time_t utcTime) {
+  if (currentTimezone != tzCurrent) updateTimezone();
+  return tz->toLocal(utcTime);
+}
+
 void updateLocalTime()
 {
-  if (currentTimezone != tzCurrent) updateTimezone();
-  unsigned long tmc = toki.second()+ utcOffsetSecs;
-  localTime = tz->toLocal(tmc);
+  localTime = getLocalTimeFromUTC(toki.second() + utcOffsetSecs);
 }
 
 void getTimeString(char* out)
@@ -510,22 +513,19 @@ void setCountdown()
 {
   if (currentTimezone != tzCurrent) updateTimezone();
   countdownTime = tz->toUTC(getUnixTime(countdownHour, countdownMin, countdownSec, countdownDay, countdownMonth, countdownYear));
-  if (countdownTime - toki.second() > 0) countdownOverTriggered = false;
+  if (toki.second() < countdownTime) countdownOverTriggered = false;  // the condition is invalid at boot time as NTP is not used yet
+  DEBUG_PRINTF_P(PSTR("Countdown time set to %lu seconds\n"), countdownOverTriggered ? 0UL : countdownTime);
 }
 
 //returns true if countdown just over
 bool checkCountdown()
 {
-  unsigned long n = toki.second();
-  if (countdownMode) localTime = countdownTime - n + utcOffsetSecs;
-  if (n > countdownTime) {
-    if (countdownMode) localTime = n - countdownTime + utcOffsetSecs;
-    if (!countdownOverTriggered)
-    {
-      if (macroCountdown != 0) applyPreset(macroCountdown);
-      countdownOverTriggered = true;
-      return true;
-    }
+  if (!countdownMode || countdownOverTriggered) return false;
+  if (toki.second() > countdownTime && !countdownOverTriggered) {
+    long diff = countdownTime - toki.second();
+    if (macroCountdown != 0 && diff > -1000 && diff <= 0) applyPreset(macroCountdown); // only apply preset if within 1s of set countdown target
+    countdownOverTriggered = true;
+    return true;
   }
   return false;
 }
