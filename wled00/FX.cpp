@@ -795,32 +795,34 @@ static const char _data_FX_MODE_CHASE[] PROGMEM = "Chase@!,Width,,,,Rainbow Bg,R
  */
 uint16_t mode_colorful(void) {
   unsigned numColors = 4; //3, 4, or 5
-  CRGBA cols[9]{{0xFF,0,0},{0xEE,0xBB,0},{0,0xEE,0},{0,0x77,0xCC}}; //{0x00FF0000,0x00EEBB00,0x0000EE00,0x000077CC};
-  if (SEGMENT.intensity > 160 || SEGMENT.palette) { //palette or color
-    if (!SEGMENT.palette) {
-      numColors = 3;
-      for (size_t i = 0; i < numColors; i++) cols[i] = SEGCOLOR(i);
-    } else {
-      unsigned fac = 80;
-      if (SEGMENT.palette == 52) {numColors = 5; fac = 61;} //C9 2 has 5 colors
-      for (size_t i = 0; i < numColors; i++) {
-        cols[i] = SEGMENT.color_from_palette(i*fac, false, PALETTE_FIXED, 255); // AKA color_wheel() with no palette wrapping
-      }
+  const uint8_t alpha = SEGMENT.hasWhite() ? 0 : 0xFF;
+  CRGBA colors[9]{{0xFF,0,0,alpha},{0xEE,0xBB,0,alpha},{0,0xEE,0,alpha},{0,0x77,0xCC,alpha}}; //{0x00FF0000,0x00EEBB00,0x0000EE00,0x000077CC};
+  if (SEGMENT.palette) {
+    unsigned fac = 80;
+    if (SEGMENT.palette == 52) {numColors = 5; fac = 61;} // C9 2 has 5 colors
+    for (size_t i = 0; i < numColors; i++) {
+      colors[i] = SEGMENT.color_from_palette(i*fac, false, PALETTE_FIXED, 255); // AKA color_wheel() with no palette wrapping
+      colors[i].desaturate(map(SEGMENT.intensity, 0, 255, 224, 0));
     }
-  } else if (SEGMENT.intensity < 80) //pastel (easter) colors
-  {
-    const uint32_t orMask = SEGMENT.hasWhite() ? 0 : 0xFF000000; // we need to add opacity if no white channel
-    cols[0] = 0xFF8040 | orMask;
-    cols[1] = 0xE5D241 | orMask;
-    cols[2] = 0x77FF77 | orMask;
-    cols[3] = 0x77F0F0 | orMask;
+  } else {
+    if (SEGMENT.intensity < 80) { // pastel (easter) colors
+      const uint32_t orMask = alpha << 24;; // we need to add opacity if no white channel
+      colors[0] = 0xFF8040 | orMask;
+      colors[1] = 0xE5D241 | orMask;
+      colors[2] = 0x77FF77 | orMask;
+      colors[3] = 0x77F0F0 | orMask;
+    } else if (SEGMENT.intensity > 160) {
+      numColors = 3;
+      for (size_t i = 0; i < numColors; i++) colors[i] = SEGCOLOR(i);
+    }
   }
-  for (size_t i = numColors; i < numColors*2 -1U; i++) cols[i] = cols[i-numColors];
+  for (size_t i = numColors; i < numColors*2 -1U; i++) colors[i] = colors[i-numColors];
 
   uint32_t cycleTime = 50 + (8 * (uint32_t)(255 - SEGMENT.speed));
   uint32_t it = strip.now / cycleTime;
   if (it != SEGENV.step)
   {
+    // animate (shift colors)
     if (SEGMENT.speed > 0) SEGENV.aux0++;
     if (SEGENV.aux0 >= numColors) SEGENV.aux0 = 0;
     SEGENV.step = it;
@@ -828,12 +830,12 @@ uint16_t mode_colorful(void) {
 
   for (unsigned i = 0; i < SEGLEN; i+= numColors)
   {
-    for (unsigned j = 0; j < numColors; j++) SEGMENT.setPixelColor(i + j, cols[SEGENV.aux0 + j]);
+    for (unsigned j = 0; j < numColors; j++) SEGMENT.setPixelColor(i + j, colors[SEGENV.aux0 + j]);
   }
 
   return FRAMETIME;
 }
-static const char _data_FX_MODE_COLORFUL[] PROGMEM = "Colorful@!,Saturation;1,2,3;!";
+static const char _data_FX_MODE_COLORFUL[] PROGMEM = "Colorful@!,Saturation;1,2,3;!;;pal=0,ix=128";
 
 
 /*
