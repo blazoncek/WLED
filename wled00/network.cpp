@@ -666,6 +666,7 @@ void WiFiEvent(WiFiEvent_t event)
     case ARDUINO_EVENT_WIFI_STA_DISCONNECTED:
       // may be called *after* loop() has called handleConnection() with WiFi disconnected!
       DEBUG_PRINTF_P(PSTR("WiFi-E: Disconnected! @ %lus\n"), millis()/1000);
+      /*
       if (interfacesInited) {
         interfacesInited = false;
         if (multiWiFi.size() > 1 && WiFi.scanComplete() >= 0)
@@ -676,6 +677,7 @@ void WiFiEvent(WiFiEvent_t event)
         scanESPNow = millis() + 30000;  // postpone scan for master for 30s after disconnect (give auto reconnect enough time to reconnect)
         #endif
       }
+      */
       break;
   #ifdef ARDUINO_ARCH_ESP32
     case ARDUINO_EVENT_WIFI_STA_LOST_IP:

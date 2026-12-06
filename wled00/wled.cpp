@@ -216,21 +216,33 @@ void WLED::loop()
   if (doInit) {
     bool aligned = strip.checkSegmentAlignment(); //see if old segments match old bus(ses)
     if (doInit & INIT_BUS) {
-      doInit &= ~INIT_BUS;
       DEBUG_PRINTLN(F("Re-init busses."));
       strip.finalizeInit(); // will create buses and also load default ledmap if present (fixing 2D if needed)
       doSerializeConfig = true;
     }
     if (doInit & INIT_2D) {
       // 2D needs to be reinitilaised if configuration was changed
-      doInit &= ~INIT_2D;
       DEBUG_PRINTLN(F("Re-init 2D."));
       unsigned oldLen = strip.getLengthTotal();
       strip.deserializeMap(); // (re)load default ledmap (will also setUpMatrix() if ledmap does not exist)
       if (oldLen != strip.getLengthTotal()) strip.reallocatePixelBuffer();  // fix for wled#5669
     }
-    if (aligned) strip.makeAutoSegments();
-    else strip.fixInvalidSegments();
+    if (doInit & (INIT_BUS | INIT_2D)) {
+      //doInit &= ~(INIT_BUS | INIT_2D);
+      if (aligned) strip.makeAutoSegments();
+      else strip.fixInvalidSegments();
+    }
+    if (doInit & INIT_UDP) {
+      DEBUG_PRINTLN(F("Re-init UDP."));
+      //doInit &= ~INIT_UDP;
+      udpConnected = notifierUdp.begin(udpPort);      // no need to do stop(); can do begin() multiple times
+      udp2Connected = notifier2Udp.begin(udpPort2);   // no need to do stop(); can do begin() multiple times
+      #ifndef WLED_USE_DDP_ONLY
+      e131.end();  // call end to clean possible bind to IP address
+      e131.begin(e131Multicast, e131Port, e131Universe, E131_MAX_UNIVERSE_COUNT);
+      #endif
+    }
+    doInit = 0;
   }
   // new ledmap was requested via JSON
   if (loadLedmap >= 0) {
@@ -655,7 +667,7 @@ void WLED::beginStrip()
   strip.finalizeInit(); // busses created during deserializeConfig() if config existed
   strip.makeAutoSegments();
   strip.setBrightness(0);
-  doInit = 0;
+  doInit &= ~(INIT_BUS | INIT_2D);
 
   if (turnOnAtBoot) {
     bri = briS > 0 ? briS : 128;  // briS set in cfg.cpp (from cfg.json); but if user set boot brightness to 0 and enabled "Turn on at boot", override with default
@@ -709,17 +721,11 @@ static void _initServers() {
   DEBUG_PRINTLN(F("AWS started"));
   DEBUG_PRINTF_P(PSTR("heap %u\n"), getFreeHeapSize());
 
-  if (udpPort > 0 && udpPort != ntpLocalPort) {
-    udpConnected = notifierUdp.begin(udpPort);      // no need to do stop(); can do begin() multiple times
-  }
-  if (udpRgbPort > 0 && udpRgbPort != ntpLocalPort && udpRgbPort != udpPort) {
-    udpRgbConnected = rgbUdp.begin(udpRgbPort);     // no need to do stop(); can do begin() multiple times
-  }
-  if (udpPort2 > 0 && udpPort2 != ntpLocalPort && udpPort2 != udpPort && udpPort2 != udpRgbPort) {
-    udp2Connected = notifier2Udp.begin(udpPort2);   // no need to do stop(); can do begin() multiple times
-  }
-  // always enable NTP handler as NTP server may be supplied by DHCP
-  ntpConnected = ntpUdp.begin(ntpLocalPort);        // no need to do stop(); can do begin() multiple times
+  udpConnected = notifierUdp.begin(udpPort);      // no need to do stop(); can do begin() multiple times
+  udp2Connected = notifier2Udp.begin(udpPort2);   // no need to do stop(); can do begin() multiple times
+  // unchangeable ports
+  udpRgbConnected = rgbUdp.begin(udpRgbPort);     // no need to do stop(); can do begin() multiple times
+  ntpConnected = ntpUdp.begin(ntpLocalPort);      // no need to do stop(); can do begin() multiple times
 
   #ifndef WLED_USE_DDP_ONLY
   e131.end();  // call end to clean possible bind to IP address
@@ -727,8 +733,26 @@ static void _initServers() {
   #endif
   ddp.end();  // call end to clean possible bind to IP address
   ddp.begin(false, DDP_DEFAULT_PORT);
-  DEBUG_PRINTLN(F("UDP started."));
+  DEBUG_PRINTLN(F("UDP listeners started."));
   DEBUG_PRINTF_P(PSTR("heap %u\n"), getFreeHeapSize());
+}
+
+static void _stopServers() {
+  // stop all UDP handlers (to prevent use on WiFi diconnect)
+  udpConnected = false;
+  udp2Connected = false;
+  udpRgbConnected = false;
+  ntpConnected = false;
+  notifierUdp.stop();
+  notifier2Udp.stop();
+  rgbUdp.stop();
+  ntpUdp.stop();
+  #ifndef WLED_USE_DDP_ONLY
+  e131.end();   // call end to clean possible bind to IP address
+  #endif
+  ddp.end();    // call end to clean possible bind to IP address
+  interfacesInited = false;
+  DEBUG_PRINTLN(F("UDP listeners stopped."));
 }
 
 void WLED::initAP(bool resetAP)
@@ -736,10 +760,7 @@ void WLED::initAP(bool resetAP)
   if (apBehavior == AP_BEHAVIOR_BUTTON_ONLY && !resetAP)
     return;
 
-  #ifndef WLED_DISABLE_ESPNOW
-  DEBUG_PRINTLN(F("ESP-NOW stopping on AP start."));
-  stopESPNow(); // stop ESP-NOW if it was running
-  #endif
+  if (apActive) stopAP(true);
 
   if (resetAP) {
     WLED_SET_AP_SSID();
@@ -750,8 +771,7 @@ void WLED::initAP(bool resetAP)
   bool success = WiFi.softAP(apSSID, apPass, apChannel, apHide); // WiFi mode can be either WIFI_MODE_AP or WIFI_MODE_APSTA(==WIFI_MODE_STA | WIFI_MODE_AP)
   delay(5);                 // wait for hardware to be ready
 
-  if (!apActive && success) // start captive portal if AP active
-  {
+  if (success) {// start captive portal if AP active
     DEBUG_PRINTF_P(PSTR("WiFi: Init AP interfaces @ %lus\n"), millis()/1000);
     _initServers();
 
@@ -921,6 +941,8 @@ void WLED::handleConnection()
     sendESPNowHeartBeat();
 #endif
     return;
+  } else if ((interfacesInited && !apActive) || forceReconnect) {
+    _stopServers();
   }
 
   // at this point we are not connected to WiFi or Ethernet or we are forced to reconnect

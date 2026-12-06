@@ -668,8 +668,18 @@ bool deserializeConfig(JsonObject doc, bool fromFS) {
   JsonObject interfaces = doc["if"];
 
   JsonObject if_sync = interfaces["sync"];
-  CJSON(udpPort, if_sync[F("port0")]); // 21324
-  CJSON(udpPort2, if_sync[F("port1")]); // 65506
+  uint8_t port = udpPort;
+  CJSON(port, if_sync[F("port0")]); // 21324
+  if (port > 1024 && port != ntpLocalPort && port != udpRgbPort) {
+    udpPort = port;
+    if (!fromFS) doInit |= INIT_UDP;
+  }
+  port = udpPort2;
+  CJSON(port, if_sync[F("port1")]); // 65506
+  if (port > 1024 && port != ntpLocalPort && port != udpRgbPort && port != udpPort) {
+    udpPort2 = port;
+    if (!fromFS) doInit |= INIT_UDP;
+  }
 
 #ifndef WLED_DISABLE_ESPNOW
   CJSON(useESPNowSync, if_sync[F("espnow")]);
@@ -706,8 +716,14 @@ bool deserializeConfig(JsonObject doc, bool fromFS) {
   CJSON(useMainSegmentOnly, if_live[F("mso")]);
   CJSON(realtimeRespectLedMaps, if_live[F("rlm")]);
   #ifndef WLED_USE_DDP_ONLY
-  CJSON(e131Port, if_live["port"]); // 5568
-  if (e131Port == DDP_DEFAULT_PORT) e131Port = E131_DEFAULT_PORT; // prevent double DDP port allocation
+  port = e131Port;
+  CJSON(port, if_live["port"]); // 5568
+  // cycle random ports until unused is found
+  while (port < 1025 || port == ntpLocalPort || port == udpRgbPort || port == udpPort || port == udpPort2 || port == DDP_DEFAULT_PORT) port = hw_random16(1025, 65535);
+  if (port != e131Port) {
+    e131Port = port;
+    if (!fromFS) doInit |= INIT_UDP;
+  }
   CJSON(e131Multicast, if_live[F("mc")]);
   #endif
 

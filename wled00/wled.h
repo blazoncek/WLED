@@ -9,7 +9,7 @@
 
 // version code in format yymmddb (b = daily build)
 #ifndef AUTOBUILD
-#define VERSION 2612030
+#define VERSION 2612060
 #else
 #define VERSION BUILD
 #endif
@@ -428,7 +428,7 @@ WLED_GLOBAL bool arlsForceMaxBri _INIT(false);                    // enable to f
 #endif
 #ifndef WLED_USE_DDP_ONLY
 WLED_GLOBAL uint16_t e131Universe      _INIT(1);                      // settings for E1.31 (sACN) protocol (only DMX_MODE_MULTIPLE_* can span over consecutive universes)
-WLED_GLOBAL uint16_t e131Port          _INIT(5568);                   // DMX in port. E1.31 default is 5568, Art-Net is 6454
+WLED_GLOBAL uint16_t e131Port          _INIT(E131_DEFAULT_PORT);      // DMX in port. E1.31 default is 5568, Art-Net is 6454
 WLED_GLOBAL byte e131Priority          _INIT(0);                      // E1.31 port priority (if != 0 priority handling is active)
 WLED_GLOBAL E131Priority highPriority  _INIT(3);                      // E1.31 highest priority tracking, init = timeout in seconds
 WLED_GLOBAL byte DMXMode               _INIT(DMX_MODE_MULTIPLE_RGB);  // DMX mode (s.a.)
@@ -638,9 +638,9 @@ WLED_GLOBAL byte effectPalette _INIT(0);
 WLED_GLOBAL bool stateChanged _INIT(false);
 
 // network
-WLED_GLOBAL uint16_t udpPort    _INIT(21324); // WLED notifier default port
-WLED_GLOBAL uint16_t udpPort2   _INIT(65506); // WLED notifier supplemental port
-WLED_GLOBAL uint16_t udpRgbPort _INIT(19446); // Hyperion port
+WLED_GLOBAL uint16_t udpPort    _INIT(UDP_DEFAULT_PORT); // WLED notifier default port
+WLED_GLOBAL uint16_t udpPort2   _INIT(UDP2_DEFAULT_PORT); // WLED notifier supplemental port
+constexpr   uint16_t udpRgbPort = RGB_DEFAULT_PORT;      // Hyperion port
 WLED_GLOBAL uint8_t  udpNumRetries _INIT(0);  // Number of times a UDP sync message is retransmitted. Increase to increase reliability
 WLED_GLOBAL bool     udpConnected _INIT(false);
 WLED_GLOBAL bool     udp2Connected _INIT(false);
@@ -716,7 +716,7 @@ WLED_GLOBAL byte interfaceUpdateCallMode _INIT(CALL_MODE_INIT);
 #ifndef WLED_LON
   #define WLED_LON 0.0f
 #endif
-constexpr uint16_t ntpLocalPort = 2390;
+constexpr uint16_t ntpLocalPort = NTP_DEFAULT_PORT;
 WLED_GLOBAL bool ntpConnected _INIT(false);
 WLED_GLOBAL time_t localTime _INIT(0);
 WLED_GLOBAL unsigned long ntpNextSyncTime _INIT(0UL);

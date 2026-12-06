@@ -435,9 +435,15 @@ void handleSettingsSet(AsyncWebServerRequest *request, byte subPage)
   if (subPage == SUBPAGE_SYNC)
   {
     int t = request->arg(F("UP")).toInt();
-    if (t > 0) udpPort = t;
+    if (t > 1024 && t != ntpLocalPort && t != udpRgbPort && t != DDP_DEFAULT_PORT) {
+      udpPort = t;
+      doInit |= INIT_UDP;
+    }
     t = request->arg(F("U2")).toInt();
-    if (t > 0) udpPort2 = t;
+    if (t > 1024 && t != ntpLocalPort && t != udpRgbPort && t != udpPort && t != DDP_DEFAULT_PORT) {
+      udpPort2 = t;
+      doInit |= INIT_UDP;
+    }
 
     #ifndef WLED_DISABLE_ESPNOW
     useESPNowSync = request->hasArg(F("EN"));
@@ -477,7 +483,14 @@ void handleSettingsSet(AsyncWebServerRequest *request, byte subPage)
     #ifndef WLED_USE_DDP_ONLY
     e131Multicast = request->hasArg(F("EM"));
     t = request->arg(F("EP")).toInt();
-    if (t > 0) e131Port = t;
+    if (t > 1024 && t != ntpLocalPort && t != udpRgbPort && t != udpPort && t != udpPort2 && t != DDP_DEFAULT_PORT) {
+      e131Port = t;
+      doInit |= INIT_UDP;
+    } else while (t < 1025 || t == ntpLocalPort || t == udpRgbPort || t == udpPort || t == udpPort2 || t == DDP_DEFAULT_PORT) {
+      // cycle random ports until unused is found
+      e131Port = t = hw_random16(1025, 65535);
+      doInit |= INIT_UDP;
+    }
     t = request->arg(F("EU")).toInt();
     if (t >= 0  && t <= 63999) e131Universe = t;
     t = request->arg(F("XX")).toInt();

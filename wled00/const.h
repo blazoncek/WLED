@@ -306,6 +306,12 @@ constexpr size_t FIXED_PALETTE_COUNT = DYNAMIC_PALETTE_COUNT + FASTLED_PALETTE_C
 //#define RGBW_MODE_LEGACY        4    // Old floating algorithm. Too slow for realtime and palette support (unused)
 #define AW_GLOBAL_DISABLED      255    // Global auto white mode override disabled. Per-bus setting is used
 
+// UDP ports (see also ESPAsyncE131.h)
+#define UDP_DEFAULT_PORT      21324
+#define UDP2_DEFAULT_PORT     65506
+#define RGB_DEFAULT_PORT      19446
+#define NTP_DEFAULT_PORT       2390
+
 //realtime modes
 #define REALTIME_MODE_INACTIVE    0
 #define REALTIME_MODE_GENERIC     1
@@ -458,8 +464,10 @@ constexpr size_t FIXED_PALETTE_COUNT = DYNAMIC_PALETTE_COUNT + FASTLED_PALETTE_C
 
 #define INIT_BUS      0x01
 #define INIT_2D       0x02
+#define INIT_UDP      0x04
+#define INIT_TIME     0x08
 #define INIT_REBOOT   0x80
-#define INIT_RESERVED 0x7C
+#define INIT_RESERVED 0x70
 
 //maximum number of rendered LEDs - this does not have to match max. physical LEDs, e.g. if there are virtual busses
 #ifndef MAX_LEDS

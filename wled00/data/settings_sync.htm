@@ -59,8 +59,8 @@
 <button type="button" onclick="B()">Back</button><button type="submit">Save</button><hr>
 </div>
 <h2>Sync setup</h2>
-UDP Port: <input name="UP" type="number" min="1" max="65535" class="d5" required><br>
-2nd Port: <input name="U2" type="number" min="1" max="65535" class="d5" required><br>
+UDP Port: <input name="UP" type="number" min="1025" max="65535" class="d5" required><br>
+2nd Port: <input name="U2" type="number" min="1025" max="65535" class="d5" required><br>
 <div id="NoESPNOW" class="hide">
 <i class="warn">ESP-NOW support is disabled.<br></i>
 </div>
@@ -117,7 +117,6 @@ Enable Sync at start-up: <input type="checkbox" name="SS"><br>
 ... on Philips Hue change: <input type="checkbox" name="SH"><br>
 ... on MQTT change: <input type="checkbox" name="SM"><br>
 UDP packet retransmissions: <input name="UR" type="number" min="0" max="30" class="d5" required><br><br>
-<i>Reboot required to apply changes. </i>
 <hr class="sml">
 <h3>Instance List</h3>
 Enable instance list: <input type="checkbox" name="NL"><br>
@@ -141,10 +140,10 @@ Type:
 <option value=6454>Art-Net</option>
 <option value=0 selected>Custom port</option>
 </select><br>
-<div id=xp>Port: <input name="EP" type="number" min="1" max="65535" value="5568" class="d5" required><br></div>
+<div id=xp>Port: <input name="EP" type="number" min="1025" max="65535" value="5568" class="d5" required><br></div>
 Multicast: <input type="checkbox" name="EM"><br>
 Start universe: <input name="EU" type="number" min="0" max="63999" required><br>
-<i class="warn">Reboot required.</i> Check out <a href="https://github.com/LedFx/LedFx" target="_blank">LedFx</a>!<br>
+Check out <a href="https://github.com/LedFx/LedFx" target="_blank">LedFx</a>!<br>
 DMX segment spacing: <input name="XX" type="number" min="0" max="150" required><br>
 E1.31 port priority: <input name="PY" type="number" min="0" max="200" required><br>
 DMX mode:
