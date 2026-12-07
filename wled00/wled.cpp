@@ -716,7 +716,7 @@ static void _initServers() {
   DEBUG_PRINTLN(F("WS event handler attached"));
   #endif
 
-  server.end();  // call end to clean possible bind to IP address
+  //server.end();  // call end to clean possible bind to IP address
   server.begin();
   DEBUG_PRINTLN(F("AWS started"));
   DEBUG_PRINTF_P(PSTR("heap %u\n"), getFreeHeapSize());
@@ -728,10 +728,10 @@ static void _initServers() {
   ntpConnected = ntpUdp.begin(ntpLocalPort);      // no need to do stop(); can do begin() multiple times
 
   #ifndef WLED_USE_DDP_ONLY
-  e131.end();  // call end to clean possible bind to IP address
+  //e131.end();  // call end to clean possible bind to IP address
   e131.begin(e131Multicast, e131Port, e131Universe, E131_MAX_UNIVERSE_COUNT);
   #endif
-  ddp.end();  // call end to clean possible bind to IP address
+  //ddp.end();  // call end to clean possible bind to IP address
   ddp.begin(false, DDP_DEFAULT_PORT);
   DEBUG_PRINTLN(F("UDP listeners started."));
   DEBUG_PRINTF_P(PSTR("heap %u\n"), getFreeHeapSize());
@@ -1038,7 +1038,6 @@ ESP-NOW  inited in AP mode (channel: 6/1).
     int found = findWiFi(); // find strongest WiFi
     if (found == WIFI_SCAN_FAILED && multiWiFi.size() > 1) {
       // fallback if scan returned error
-      DEBUG_PRINTF_P(PSTR("WiFi: Initial connect or forced reconnect. @ %lus\n"), now/1000);
       DEBUG_PRINTF_P(PSTR("WiFi: Restarting scan. @ %lus\n"), now/1000);
       findWiFi(true);
       selectedWiFi = 0;
