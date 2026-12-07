@@ -201,6 +201,8 @@ void getSettingsJS(byte subPage, Print& settingsScript)
     char s[32];
     settingsScript.printf_P(PSTR("resetWiFi(%d);"), WLED_MAX_WIFI_COUNT);
     for (size_t n = 0; n < multiWiFi.size(); n++) {
+      String ssid = multiWiFi[n].clientSSID;
+      ssid.replace("\"","&quot;");
       l = strlen(multiWiFi[n].clientPass);
       char fpass[l+1]; //fill password field with ***
       fpass[l] = 0;
@@ -208,7 +210,7 @@ void getSettingsJS(byte subPage, Print& settingsScript)
       char bssid[13];
       fillMAC2Str(bssid, multiWiFi[n].bssid);
       settingsScript.printf_P(PSTR("addWiFi(\"%s\",\"%s\",\"%s\",0x%X,0x%X,0x%X);"),
-        multiWiFi[n].clientSSID,
+        ssid.c_str(),
         fpass,
         bssid,
         (uint32_t) multiWiFi[n].staticIP, // explicit cast required as this is a struct

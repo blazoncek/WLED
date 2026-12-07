@@ -88,17 +88,13 @@ void handleSettingsSet(AsyncWebServerRequest *request, byte subPage)
     mDNSenabled = request->hasArg(F("MD"));
 
     apBehavior = request->arg(F("AB")).toInt();
-    char oldSSID[33]; strcpy(oldSSID, apSSID);
     strlcpy(apSSID, request->arg(F("AS")).c_str(), sizeof(apSSID));
-    if (!strcmp(oldSSID, apSSID) && apActive) forceReconnect = true;
     apHide = request->hasArg(F("AH"));
     int passlen = request->arg(F("AP")).length();
     if (passlen == 0 || (passlen > 7 && !isAsterisksOnly(request->arg(F("AP")).c_str(), sizeof(apPass)))) {
       strlcpy(apPass, request->arg(F("AP")).c_str(), sizeof(apPass));
-      forceReconnect = true;
     }
     int t = request->arg(F("AC")).toInt();
-    if (t != apChannel) forceReconnect = true;
     if (t > 0 && t < 14) apChannel = t;
 
     #ifdef ARDUINO_ARCH_ESP32
@@ -111,9 +107,7 @@ void handleSettingsSet(AsyncWebServerRequest *request, byte subPage)
     noWifiSleep = request->hasArg(F("WS"));
 
     #ifndef WLED_DISABLE_ESPNOW
-    bool oldESPNow = enableESPNow;
     enableESPNow = request->hasArg(F("RE"));
-    if (oldESPNow != enableESPNow) forceReconnect = true;
     masterRemotes.clear();  // clear old remotes
     for (size_t n = 0; n < 10; n++) {
       char rm[4];

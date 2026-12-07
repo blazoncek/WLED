@@ -9,7 +9,7 @@
 
 // version code in format yymmddb (b = daily build)
 #ifndef AUTOBUILD
-#define VERSION 2612060
+#define VERSION 2612070
 #else
 #define VERSION BUILD
 #endif

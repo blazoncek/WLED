@@ -19,6 +19,7 @@ function chrID(x)   { return String.fromCharCode((x<10?48:55)+x); }
 function toggle(el) { gId(el).classList.toggle("hide"); let n = gId('No'+el); if (n) n.classList.toggle("hide"); }
 // HTML entity escaper – use on any remote/user-supplied text inserted into innerHTML
 function esc(s)     { return String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
+function unesc(s)   { return String(s).replace("&quot;","\"").replace("&amp;","&").replace("&gt;",">").replace("&lt;","<").replace("&#39;","'"); }
 // URL sanitizer – blocks javascript: and data: URIs, use for externally supplied URLs for some basic safety
 function safeUrl(u) { return /^https?:\/\//.test(u) ? u : '#'; }
 function tooltip(cont=null) {

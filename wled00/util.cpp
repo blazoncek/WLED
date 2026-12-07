@@ -104,11 +104,15 @@ size_t printSetFormIndex(Print& settingsScript, const char* key, int index) {
 }
 
 size_t printSetFormValue(Print& settingsScript, const char* key, const char* val) {
-  return settingsScript.printf_P(PSTR("d.Sf.%s.value=\"%s\";"),key,val);
+  String escV = val;
+  escV.replace("\"","&quot;");
+  return settingsScript.printf_P(PSTR("d.Sf.%s.value=\"%s\";"), key, escV.c_str());
 }
 
 size_t printSetIdHTML(Print& settingsScript, const char* key, const char* val) {
-  return settingsScript.printf_P(PSTR("gId(\"%s\").innerHTML=\"%s\";"), key, val);
+  String escV = val;
+  escV.replace("\"","&quot;");
+  return settingsScript.printf_P(PSTR("gId(\"%s\").innerHTML=\"%s\";"), key, escV.c_str());
 }
 
 /*
