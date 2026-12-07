@@ -668,7 +668,7 @@ bool deserializeConfig(JsonObject doc, bool fromFS) {
   JsonObject interfaces = doc["if"];
 
   JsonObject if_sync = interfaces["sync"];
-  uint8_t port = udpPort;
+  uint16_t port = udpPort;
   CJSON(port, if_sync[F("port0")]); // 21324
   if (port > 1024 && port != ntpLocalPort && port != udpRgbPort) {
     udpPort = port;
