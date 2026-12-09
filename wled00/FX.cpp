@@ -120,7 +120,7 @@ static uint8_t qadd8(uint8_t i, uint8_t j) {
  */
 uint16_t mode_static() {
   SEGMENT.fill(SEGCOLOR(0));
-  return strip.isOffRefreshRequired() ? FRAMETIME : 350;
+  return FRAMETIME;
 }
 static const char _data_FX_MODE_STATIC[] PROGMEM = "Solid";
 
