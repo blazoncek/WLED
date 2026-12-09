@@ -353,7 +353,7 @@ void handleNetworkTime()
       #ifdef ARDUINO_ARCH_ESP32   // I had problems using udp.flush() on 8266
       do { ntpUdp.flush(); } while (ntpUdp.parsePacket() > 0); // discard any existing packets
       #endif
-      sendNTPPacket();
+      sendNTPPacket(); // does not update ntpPacketSentTime until DNS is resolved and packet sent
     }
 
     if (checkNTPResponse()) {
@@ -378,7 +378,7 @@ static void sendNTPPacket()
     DEBUG_PRINTLN(ntpServerIP);
   } else {
     DEBUG_PRINTLN(F("No NTP server received from DHCP."));
-    ntpServerIP = resolveHostname(ntpServerName);
+    ntpServerIP = resolveHostname(ntpServerName, false); // non-blocking query
   }
 #else
   const ip_addr_t* ntpAddr = esp_sntp_getserver(0);
@@ -388,7 +388,7 @@ static void sendNTPPacket()
     DEBUG_PRINTLN(ntpServerIP);
   } else {
     DEBUG_PRINTLN(F("No NTP server received from DHCP."));
-    ntpServerIP = resolveHostname(ntpServerName);
+    ntpServerIP = resolveHostname(ntpServerName, false); // non-blocking query
   }
 #endif
 

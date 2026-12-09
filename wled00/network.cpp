@@ -376,7 +376,8 @@ int getSignalQuality(int rssi)
 }
 
 
-IPAddress resolveHostname(const String &hostname, bool useMDNS) {
+IPAddress resolveHostname(const String &hostname, bool blocking) {
+  static std::shared_ptr<AsyncDNS> DNSlookup;
   IPAddress clnt{0,0,0,0};
 
   if (clnt.fromString(hostname)) {
@@ -389,25 +390,40 @@ IPAddress resolveHostname(const String &hostname, bool useMDNS) {
 
   if (WLED_CONNECTED && hostname.length() > 0) {
     #ifdef ARDUINO_ARCH_ESP32
-    if (mDNSenabled && useMDNS) {
+    if (mDNSenabled) {
       #ifdef WLED_DEBUG
       unsigned long start = millis();
       #endif    
-      DEBUG_PRINT(F("mDNS resolving ")); DEBUG_PRINTLN(hostname);
       String mDNSname = hostname;
       mDNSname.toLowerCase(); // make sure we have a lowercase hostname
       int pos = mDNSname.indexOf(F(".local"));
       if (pos > 0) mDNSname.remove(pos); // remove .local domain if present (and anything following it)
-      if (mDNSname.indexOf('.') < 0) clnt = MDNS.queryHost(mDNSname.c_str());
-      DEBUG_PRINTF_P(PSTR(" took %lums got %s\n"), millis()-start, clnt.toString().c_str());
-      if (clnt != (uint32_t)0) return clnt;
+      if (mDNSname.indexOf('.') < 0) {
+        DEBUG_PRINT(F("mDNS resolving ")); DEBUG_PRINTLN(hostname);
+        clnt = MDNS.queryHost(mDNSname.c_str());
+        DEBUG_PRINTF_P(PSTR(" took %lums got %s\n"), millis()-start, clnt.toString().c_str());
+        if (clnt != (uint32_t)0) return clnt;
+      }
     }
     //WiFi.hostByName(hostname.c_str(), clnt); // use full hostname if MDNS failed
     #else
     //WiFi.hostByName(hostname.c_str(), clnt, 750); // use full hostname if MDNS failed
     #endif
 
-    static std::shared_ptr<AsyncDNS> DNSlookup;
+    // blocking/non-async query for times when we do not loop
+    if (blocking) {
+      int timeout = 5000; // 5 seconds timeout
+      DNSlookup = AsyncDNS::query(hostname.c_str(), DNSlookup); // start async DNS query
+      while (DNSlookup->status() == AsyncDNS::result::Busy && timeout-- > 0) {
+        delay(1);
+      }
+      if (DNSlookup->status() == AsyncDNS::result::Success) {
+        clnt = DNSlookup->getIP(); // update client IP
+      }
+      //DNSlookup.reset();
+      return clnt;
+    }
+
     AsyncDNS::result res = DNSlookup ? DNSlookup->status() : AsyncDNS::result::Idle;
     switch (res) {
       case AsyncDNS::result::Idle:

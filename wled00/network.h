@@ -87,7 +87,7 @@ extern const managed_pin_type esp32_nonconfigurable_ethernet_pins[WLED_ETH_RSVD_
 bool initEthernet(); // result is informational
 size_t sendUDPPacket(WiFiUDP& udp, IPAddress server, uint16_t port, const uint8_t* packet, size_t size);
 int  getSignalQuality(int rssi);
-IPAddress resolveHostname(const String& hostname, bool useMDNS = true);
+IPAddress resolveHostname(const String& hostname, bool blocking = true);
 void fillMAC2Str(char *str, const uint8_t *mac);
 void fillStr2MAC(uint8_t *mac, const char *str);
 int  findWiFi(bool doScan = false);

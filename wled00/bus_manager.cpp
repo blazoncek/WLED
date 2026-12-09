@@ -4,6 +4,7 @@
 
 #include <Arduino.h>
 #include <IPAddress.h>
+#include <WiFiUdp.h>
 #include "src/dependencies/network/Network.h" // for isConnected() (& WiFi)
 #ifdef ARDUINO_ARCH_ESP32
 #include <ESPmDNS.h>
@@ -702,7 +703,7 @@ size_t BusNetwork::getPins(uint8_t* pinArray) const {
 void BusNetwork::resolveHostname() {
   static unsigned long nextResolve = 0;
   if (millis() > nextResolve && _hostname.length() > 0) {
-    IPAddress clnt = ::resolveHostname(_hostname, true); // may return 0.0.0.0 while waiting for response from DNS
+    IPAddress clnt = ::resolveHostname(_hostname, false); // may return 0.0.0.0 while waiting for response from DNS
     if (clnt != (uint32_t)0) {
       nextResolve = millis() + 600000; // resolve only every 10 minutes
       _client = clnt;
