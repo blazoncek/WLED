@@ -490,7 +490,7 @@ bool deserializeState(JsonObject root, byte callMode, byte presetId)
       bool pwrOff = getBoolVal(wifi[F("pwrOff")], false);
       if (!wifiOn) {
         if (apActive) WLED::instance().stopAP(pwrOff);
-        else if (Network.isConnected() && !wifiOn) {
+        else if (WLED_CONNECTED && !wifiOn) {
           #ifndef WLED_DISABLE_ESPNOW
           if (pwrOff) stopESPNow();
           #endif
@@ -867,17 +867,11 @@ void serializeInfo(JsonObject root)
   root[F("brand")] = F(WLED_BRAND);
   root[F("product")] = F(WLED_PRODUCT_NAME);
   root["mac"] = escapedMac;
-  char s[16] = "";
-  if (Network.isConnected())
-  {
-    IPAddress localIP = Network.localIP();
-    sprintf_P(s, PSTR("%d.%d.%d.%d"), localIP[0], localIP[1], localIP[2], localIP[3]);
-  }
   #if defined(ARDUINO_ARCH_ESP32) && defined(WLED_USE_ETHERNET)
   root[F("eth_lnk")] = ETH.linkUp();
   root[F("eth_spd")] = ETH.linkUp() ? ETH.linkSpeed() : 0;
   #endif
-  root["ip"] = s;
+  root["ip"] = WLED_CONNECTED ? Network.localIP().toString().c_str() : "";
 }
 
 static void setPaletteColors(JsonArray json, CRGBPalette16 palette)

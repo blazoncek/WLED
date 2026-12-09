@@ -135,7 +135,7 @@ void WLED::loop()
   {
     if (apActive) dnsServer.processNextRequest();
     #ifdef WLED_ENABLE_AOTA
-    if (Network.isConnected() && aOtaEnabled && !otaLock && correctPIN) ArduinoOTA.handle();
+    if (WLED_CONNECTED && aOtaEnabled && !otaLock && correctPIN) ArduinoOTA.handle();
     #endif
     handleBrightness(); // WARLS/Adalight/realtime handles its own brightness (does not use transtion/fade)
     handleNightlight();
@@ -352,7 +352,7 @@ void WLED::loop()
     DEBUG_PRINTF_P(PSTR("WiFi: state:%d clnt: %d conn:%d, ch:%d, BSSID:%s, mode:%d, scan:%d @ %lus -> %lus\n"),
       lastWifiState,
       (int)apClients,
-      (int)Network.isConnected(),
+      (int)WLED_CONNECTED,
       WiFi.channel(),
       WiFi.BSSIDstr().c_str(),
       (int)WiFi.getMode(),
@@ -739,20 +739,18 @@ static void _initServers() {
 
 static void _stopServers() {
   // stop all UDP handlers (to prevent use on WiFi diconnect)
+  // WARNING: Espalexa may still poll for packets untill WLED_CONNECTED is false
   udpConnected = false;
   udp2Connected = false;
   udpRgbConnected = false;
   ntpConnected = false;
-  notifierUdp.stop();
-  notifier2Udp.stop();
-  rgbUdp.stop();
-  ntpUdp.stop();
-  #ifndef WLED_USE_DDP_ONLY
-  e131.end();   // call end to clean possible bind to IP address
-  #endif
-  ddp.end();    // call end to clean possible bind to IP address
+  // these are not necessary as the begin() does them internally
+  //notifierUdp.stop();
+  //notifier2Udp.stop();
+  //rgbUdp.stop();
+  //ntpUdp.stop();
   interfacesInited = false;
-  DEBUG_PRINTLN(F("UDP listeners stopped."));
+  DEBUG_PRINTLN(F("UDP listeners disabled."));
 }
 
 void WLED::initAP(bool resetAP)
@@ -922,7 +920,7 @@ void WLED::handleConnection()
 {
   const unsigned long now = millis();
   // if we are connected and interfaces are initialised do nothing
-  if (Network.isConnected() && !forceReconnect) {
+  if (WLED_CONNECTED && !forceReconnect) {
     if (!interfacesInited) {
       // newly connected
       if (improvActive) {
@@ -1304,12 +1302,12 @@ void WLED::handleStatusLED()
   } else
 #endif
 #ifndef WLED_DISABLE_MQTT
-  if (Network.isConnected() && WLED_MQTT_CONNECTED) {
+  if (WLED_CONNECTED && WLED_MQTT_CONNECTED) {
     pattern = STATUSLED_PATTERN_MQTT;
     color = RGBW32(255, 255, 0, 0);
   } else
 #endif
-  if (Network.isConnected()) {
+  if (WLED_CONNECTED) {
     pattern = STATUSLED_PATTERN_NET;
     color = RGBW32(0, 255, 0, 0);
   } else if (apActive && apClients) {

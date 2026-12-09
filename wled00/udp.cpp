@@ -1030,9 +1030,9 @@ void espNowReceiveCB(uint8_t* address, uint8_t* data, uint8_t len, signed int rs
   EspNowBeacon *master = reinterpret_cast<EspNowBeacon *>(data);
   if (len == sizeof(EspNowBeacon) && memcmp(master->magic, "WLED", 4) == 0) {
     DEBUG_PRINTF_P(PSTR("ESP-NOW master heartbeat (wifi: %d).\n"), WiFi.channel());
-    heartbeatESPNow = now;                         // update heartbeat time
+    heartbeatESPNow = now;                              // update heartbeat time
     channelESPNow = master->channel;                    // pre-configure if heartbeat is heard while scanning for WiFi
-    if (Network.isConnected()) return;                  // no need to do anything else if we are connected
+    if (WLED_CONNECTED) return;                         // no need to do anything else if we are connected
     toki.setTime(master->time, TOKI_NO_MS_ACCURACY, TOKI_TS_SEC);
     updateLocalTime();                                  // we can assume that slave does not have access to NTP
     if (!scanESPNow) calculateSunriseAndSunset();       // if this is first heartbeat update sunrise/sunset
@@ -1056,7 +1056,7 @@ void espNowReceiveCB(uint8_t* address, uint8_t* data, uint8_t len, signed int rs
   }
 
   EspNowPartialPacket *buffer = reinterpret_cast<EspNowPartialPacket *>(data);
-  if (len < 6 || !broadcast || !useESPNowSync || memcmp(buffer->magic, "WLED", 4) != 0 || Network.isConnected()) {
+  if (len < 6 || !broadcast || !useESPNowSync || memcmp(buffer->magic, "WLED", 4) != 0 || WLED_CONNECTED) {
     DEBUG_PRINTLN(F("ESP-NOW unexpected packet, not syncing or connected to WiFi."));
     return;
   }

@@ -266,7 +266,7 @@ void getSettingsJS(byte subPage, Print& settingsScript)
     #endif
 
     const char * const _ipTemplate = PSTR("%d.%d.%d.%d");
-    if (Network.isConnected()) //is connected
+    if (WLED_CONNECTED) //is connected
     {
       IPAddress localIP = Network.localIP();
       snprintf_P(s, sizeof(s), _ipTemplate, localIP[0], localIP[1], localIP[2], localIP[3]);

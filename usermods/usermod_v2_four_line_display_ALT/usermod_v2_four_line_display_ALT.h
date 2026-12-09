@@ -1035,7 +1035,7 @@ void FourLineDisplayUsermod::networkOverlay(const char* line1, long showHowLong)
     drawString(0, 0, line.c_str());
   }
   // Second row with Wifi name
-  String knownSsid = Network.isConnected() && !apActive ? WiFi.SSID() : WiFi.softAPSSID(); //apSSID
+  String knownSsid = WLED_CONNECTED && !apActive ? WiFi.SSID() : WiFi.softAPSSID(); //apSSID
   line = knownSsid.substring(0, getCols() > 1 ? getCols() - 2 : 0);
   if (line.length() < getCols()) center(line, getCols());
   drawString(0, lineHeight, line.c_str());
@@ -1044,7 +1044,7 @@ void FourLineDisplayUsermod::networkOverlay(const char* line1, long showHowLong)
     drawString(getCols() - 1, 0, "~");
   }
   // Third row with IP and Password in AP Mode
-  IPAddress knownIp =  Network.isConnected() && !apActive ? Network.localIP() : WiFi.softAPIP();
+  IPAddress knownIp = WLED_CONNECTED && !apActive ? Network.localIP() : WiFi.softAPIP();
   line = knownIp.toString();
   center(line, getCols());
   drawString(0, lineHeight*2, line.c_str());
