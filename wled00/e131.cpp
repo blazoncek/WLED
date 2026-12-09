@@ -185,9 +185,7 @@ static void sendArtnetPollReply(ArtPollReply *reply, IPAddress ipAddress, uint16
     pollReplyCount = 0;
   }
 
-  if (notifierUdp.beginPacket(ipAddress, ARTNET_DEFAULT_PORT)) {
-    notifierUdp.write(reply->raw, sizeof(ArtPollReply));
-    notifierUdp.endPacket();
+  if (sendUDPPacket(notifierUdp, ipAddress, ARTNET_DEFAULT_PORT, reply->raw, sizeof(ArtPollReply))) {
     reply->reply_bind_index++;
   }
 }

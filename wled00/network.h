@@ -1,5 +1,7 @@
 #pragma once
 
+#include <WiFiUdp.h>
+
 #ifndef WLED_NETWORK_H
 #define WLED_NETWORK_H
 
@@ -83,6 +85,7 @@ extern const managed_pin_type esp32_nonconfigurable_ethernet_pins[WLED_ETH_RSVD_
 #endif
 
 bool initEthernet(); // result is informational
+size_t sendUDPPacket(WiFiUDP& udp, IPAddress server, uint16_t port, const uint8_t* packet, size_t size);
 int  getSignalQuality(int rssi);
 IPAddress resolveHostname(const String& hostname, bool useMDNS = true);
 void fillMAC2Str(char *str, const uint8_t *mac);

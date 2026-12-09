@@ -346,6 +346,14 @@ bool initEthernet()
 }
 #endif
 
+size_t sendUDPPacket(WiFiUDP& udp, IPAddress server, uint16_t port, const uint8_t* packet, size_t size) {
+  if (WLED_CONNECTED && udp.beginPacket(server, port)) {
+    size_t written = udp.write(packet, size);
+    if (udp.endPacket())
+      return written;
+  }
+  return 0;
+}
 
 //by https://github.com/tzapu/WiFiManager/blob/master/WiFiManager.cpp
 int getSignalQuality(int rssi)
@@ -376,7 +384,10 @@ IPAddress resolveHostname(const String &hostname, bool useMDNS) {
     return clnt;
   }
 
-  if (Network.isConnected() && hostname.length() > 0) {
+  static const String *prevHostname = nullptr;
+  if (prevHostname && *prevHostname != hostname) return clnt; // prevent new query while previous query is still running
+
+  if (WLED_CONNECTED && hostname.length() > 0) {
     #ifdef ARDUINO_ARCH_ESP32
     if (mDNSenabled && useMDNS) {
       #ifdef WLED_DEBUG
@@ -388,7 +399,7 @@ IPAddress resolveHostname(const String &hostname, bool useMDNS) {
       int pos = mDNSname.indexOf(F(".local"));
       if (pos > 0) mDNSname.remove(pos); // remove .local domain if present (and anything following it)
       if (mDNSname.indexOf('.') < 0) clnt = MDNS.queryHost(mDNSname.c_str());
-      DEBUG_PRINTF_P(PSTR(" took %lums\n"), millis()-start);
+      DEBUG_PRINTF_P(PSTR(" took %lums got %s\n"), millis()-start, clnt.toString().c_str());
       if (clnt != (uint32_t)0) return clnt;
     }
     //WiFi.hostByName(hostname.c_str(), clnt); // use full hostname if MDNS failed
@@ -403,6 +414,7 @@ IPAddress resolveHostname(const String &hostname, bool useMDNS) {
         DEBUG_PRINTF_P(PSTR("DNS query for: %s\n"), hostname.c_str());
         DEBUG_PRINTF_P(PSTR(" started at %lums\n"), millis());
         DNSlookup = AsyncDNS::query(hostname.c_str(), DNSlookup); // start dnslookup asynchronously
+        prevHostname = new String(hostname);
         break;
 
       case AsyncDNS::result::Busy:
@@ -414,6 +426,10 @@ IPAddress resolveHostname(const String &hostname, bool useMDNS) {
         DEBUG_PRINTF_P(PSTR(" finished at %lums\n"), millis());
         clnt = DNSlookup->getIP();
         DNSlookup.reset(); // release shared pointer
+        if (prevHostname) {
+          delete prevHostname;
+          prevHostname = nullptr; // allow next name resolution
+        }
         break;
 
       case AsyncDNS::result::Error:
@@ -422,6 +438,10 @@ IPAddress resolveHostname(const String &hostname, bool useMDNS) {
           // after 6 failed attempts (30min), reset network connection as dns is probably stuck (TODO: IDF bug, should be fixed in V5)
           if (offMode) forceReconnect = true; // do not disturb while LEDs are running
           DNSlookup.reset(); // release shared pointer
+          if (prevHostname) {
+            delete prevHostname;
+            prevHostname = nullptr; // allow next name resolution
+          }
         } else {
           // Retry
           DNSlookup = AsyncDNS::query(hostname.c_str(), DNSlookup);

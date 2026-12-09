@@ -197,10 +197,7 @@ void notify(byte callMode, bool followUp)
     DEBUG_PRINTLN(F("UDP sending packet."));
     IPAddress broadcastIp = ~uint32_t(Network.subnetMask()) | uint32_t(Network.gatewayIP());
     size_t packetSize = UDP_SEG_OFFSET + s * UDP_SEG_SIZE;
-    if (notifierUdp.beginPacket(broadcastIp, udpPort)) {
-      notifierUdp.write(udpOut, packetSize);
-      notifierUdp.endPacket();
-    }
+    sendUDPPacket(notifierUdp, broadcastIp, udpPort, udpOut, packetSize);
   }
   notificationSentCallMode = callMode;
   notificationSentTime = millis();
@@ -493,11 +490,8 @@ void exitRealtime() {
 #define TMP2NET_OUT_PORT 65442
 
 static void sendTPM2Ack() {
-  if (notifierUdp.beginPacket(notifierUdp.remoteIP(), TMP2NET_OUT_PORT)) {
-    uint8_t response_ack = 0xac;
-    notifierUdp.write(&response_ack, 1);
-    notifierUdp.endPacket();
-  }
+  uint8_t response_ack = 0xac;
+  sendUDPPacket(notifierUdp, notifierUdp.remoteIP(), TMP2NET_OUT_PORT, &response_ack, 1);
 }
 
 
@@ -817,10 +811,7 @@ void sendSysInfoUDP()
     data[40+i] = (build>>(8*i)) & 0xFF;
 
   IPAddress broadcastIP(255, 255, 255, 255);
-  if (notifier2Udp.beginPacket(broadcastIP, udpPort2)) {
-    notifier2Udp.write(data, sizeof(data));
-    notifier2Udp.endPacket();
-  }
+  sendUDPPacket(notifier2Udp, broadcastIP, udpPort2, data, sizeof(data));
 }
 
 

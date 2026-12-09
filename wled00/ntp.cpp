@@ -366,6 +366,7 @@ void handleNetworkTime()
 
 static void sendNTPPacket()
 {
+  // NTP time is requested twice a day so no need to cache IP address
   IPAddress ntpServerIP{0,0,0,0};
 
   // Read the NTP server IP populated by DHCP (index 0)
@@ -407,10 +408,7 @@ static void sendNTPPacket()
   pbuf[14] = 49;
   pbuf[15] = 52;
 
-  if (ntpUdp.beginPacket(ntpServerIP, 123)) { //NTP requests are to port 123
-    ntpUdp.write(pbuf, NTP_PACKET_SIZE);
-    ntpUdp.endPacket();
-  }
+  sendUDPPacket(ntpUdp, ntpServerIP, 123, pbuf, NTP_PACKET_SIZE); //NTP requests are to port 123
 
   ntpPacketSentTime = millis();
 }
