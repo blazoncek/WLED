@@ -871,7 +871,7 @@ void serializeInfo(JsonObject root)
   root[F("eth_lnk")] = ETH.linkUp();
   root[F("eth_spd")] = ETH.linkUp() ? ETH.linkSpeed() : 0;
   #endif
-  root["ip"] = WLED_CONNECTED ? Network.localIP().toString().c_str() : "";
+  root["ip"] = (char *)(WLED_CONNECTED ? Network.localIP().toString().c_str() : ""); // force string copy (via char *)
 }
 
 static void setPaletteColors(JsonArray json, CRGBPalette16 palette)
