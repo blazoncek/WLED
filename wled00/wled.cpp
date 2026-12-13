@@ -793,18 +793,12 @@ void WLED::initConnection(bool force)
   DEBUG_PRINTF_P(PSTR("initConnection() called @ %lus.\n"), millis()/1000);
 
 #ifdef ARDUINO_ARCH_ESP32
-  // Stop mDNS before the netif is destroyed below (WIFI_MODE_NULL). Otherwise mDNS can
-  // use a stale netif and crash (#5945). initInterfaces() restarts it after reconnecting.
   #ifdef WLED_ENABLE_AOTA
   if (aOtaEnabled) {
     DEBUG_PRINTLN(F("Stopping arduinoOTA before Wi-Fi disconnect()."));
     ArduinoOTA.end();
   }
   #endif
-  if (mDNSenabled) {
-    DEBUG_PRINTLN(F("Stopping mDNS before Wi-Fi disconnect()."));
-    MDNS.end();
-  }
 #endif
 
   WiFi.disconnect(); // close old connections (but do not turn off radio)
@@ -920,7 +914,7 @@ void WLED::handleConnection()
 {
   const unsigned long now = millis();
   // if we are connected and interfaces are initialised do nothing
-  if (WLED_CONNECTED && !forceReconnect) {
+  if (Network.isConnected() && !forceReconnect) {
     if (!interfacesInited) {
       // newly connected
       if (improvActive) {

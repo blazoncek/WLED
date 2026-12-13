@@ -468,7 +468,7 @@ class BusNetwork : public Bus {
     void   show() override;
     void   cleanup();
     #ifdef ARDUINO_ARCH_ESP32
-    void   resolveHostname();
+    void   resolveHostname(bool force = false);
     const String getCustomText() const override { return _hostname; }
     #endif
 

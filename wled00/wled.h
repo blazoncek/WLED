@@ -9,7 +9,7 @@
 
 // version code in format yymmddb (b = daily build)
 #ifndef AUTOBUILD
-#define VERSION 2612070
+#define VERSION 2612130
 #else
 #define VERSION BUILD
 #endif
@@ -869,7 +869,7 @@ WLED_GLOBAL volatile uint8_t jsonBufferLock _INIT(0);
   WLED_GLOBAL unsigned loops _INIT(0);
 #endif
 
-#define WLED_CONNECTED Network.isConnected()
+#define WLED_CONNECTED (Network.isConnected() && interfacesInited)
 
 #ifndef WLED_AP_SSID_UNIQUE
   #define WLED_SET_AP_SSID() do { \

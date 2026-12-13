@@ -377,7 +377,6 @@ static void sendNTPPacket()
     DEBUG_PRINT(F("DHCP NTP Server received: "));
     DEBUG_PRINTLN(ntpServerIP);
   } else {
-    DEBUG_PRINTLN(F("No NTP server received from DHCP."));
     ntpServerIP = resolveHostname(ntpServerName, false); // non-blocking query
   }
 #else
@@ -387,7 +386,6 @@ static void sendNTPPacket()
     DEBUG_PRINT(F("DHCP NTP Server received: "));
     DEBUG_PRINTLN(ntpServerIP);
   } else {
-    DEBUG_PRINTLN(F("No NTP server received from DHCP."));
     ntpServerIP = resolveHostname(ntpServerName, false); // non-blocking query
   }
 #endif

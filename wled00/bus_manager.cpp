@@ -700,12 +700,13 @@ size_t BusNetwork::getPins(uint8_t* pinArray) const {
 }
 
 #ifdef ARDUINO_ARCH_ESP32
-void BusNetwork::resolveHostname() {
+void BusNetwork::resolveHostname(bool force) {
   static unsigned long nextResolve = 0;
+  if (force) nextResolve = 0;
   if (millis() > nextResolve && _hostname.length() > 0) {
-    IPAddress clnt = ::resolveHostname(_hostname, false); // may return 0.0.0.0 while waiting for response from DNS
+    IPAddress clnt = ::resolveHostname(_hostname.c_str(), false); // may return 0.0.0.0 while waiting for response from DNS
     if (clnt != (uint32_t)0) {
-      nextResolve = millis() + 600000; // resolve only every 10 minutes
+      nextResolve = millis() + 14400000L; // resolve only every 4 hours
       _client = clnt;
       DEBUGBUS_PRINTF_P(PSTR("Bus: Host %s resolved to %s\n"), _hostname.c_str(), _client.toString().c_str());
     }
@@ -1377,7 +1378,7 @@ void BusManager::on() {
     // virtual/network bus should check for IP change if hostname is specified
     // otherwise there are no endpoints to force DNS resolution
     BusNetwork &b = static_cast<BusNetwork&>(*bus);
-    b.resolveHostname(); // start async DNS request (will be fulfilled in show())
+    b.resolveHostname(true); // start async DNS request (will be fulfilled in show())
   }
   #endif
   #ifdef ESP32_DATA_IDLE_HIGH

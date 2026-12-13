@@ -5,10 +5,14 @@
 #include <memory>
 #include <lwip/dns.h>
 #include <lwip/err.h>
+#ifdef ARDUINO_ARCH_ESP32
+  #include <mdns.h>
+#endif
 
 /*
   AsyncDNS - wrapper class for asynchronous DNS lookups using lwIP
   by @dedehai, C++ improvements & hardening by @willmmiles
+  mDNS lookups by @blazoncek
 */
 class AsyncDNS {
 
@@ -23,28 +27,40 @@ class AsyncDNS {
   #endif
 
   public:
-  // note: passing the IP as a pointer to query() is not implemented because it is not thread-safe without mutexes
-  //       with the IDF V4 bug external error handling is required anyway or dns can just stay stuck
-  enum class result { Idle, Busy, Success, Error };
+    // note: passing the IP as a pointer to query() is not implemented because it is not thread-safe without mutexes
+    //       with the IDF V4 bug external error handling is required anyway or dns can just stay stuck
+    enum class result { Idle, Busy, Success, Error };
 
-  // non-blocking query function to start DNS lookup
-  static std::shared_ptr<AsyncDNS> query(const char* hostname, std::shared_ptr<AsyncDNS> current = {});
+    // non-blocking query function to start DNS lookup
+    static std::shared_ptr<AsyncDNS> query(const char* hostname, std::shared_ptr<AsyncDNS> current = {});
 
-  // get the IP once Success is returned
-  const IPAddress getIP() const;
-  inline void  resetErrorCount() { _errorcount = 0; }
-  inline const result status() const { return _status; }
-  inline const uint16_t getErrorCount() const { return _errorcount; }
+    ~AsyncDNS() {
+      #ifdef ARDUINO_ARCH_ESP32
+      // Delete only after the search has finished.
+      if (_search) mdns_query_async_delete(_search);
+      _search = nullptr;
+      #endif
+      //DEBUG_PRINTLN(F("DNS Shared pointer deleted."));
+    }
+
+    // get the IP once Success is returned
+    const IPAddress getIP() const;
+    const result status();
+    inline void  resetErrorCount() { _errorcount = 0; }
+    inline const uint16_t getErrorCount() const { return _errorcount; }
 
   private:
-  ip_addr_t _raw_addr;
-  std::atomic<result> _status;
-  uint16_t _errorcount;
+    ip_addr_t _raw_addr;
+    std::atomic<result> _status;
+    mutable uint16_t _errorcount;
+    #ifdef ARDUINO_ARCH_ESP32
+    mutable mdns_search_once_t* _search = nullptr;
+    #endif
 
-  AsyncDNS() : _status(result::Idle), _errorcount(0) {}; // may not be explicitly instantiated - use query()
+    AsyncDNS() : _status(result::Idle), _errorcount(0) {}; // may not be explicitly instantiated - use query()
 
-  // callback for dns_gethostbyname(), called when lookup is complete or timed out
-  static void _dns_callback(const char *name, const ip_addr_t *ipaddr, void *arg);
+    // callback for dns_gethostbyname(), called when lookup is complete or timed out
+    static void _dns_callback(const char *name, const ip_addr_t *ipaddr, void *arg);
 };
 
 // non-blocking query function to start DNS lookup
@@ -53,34 +69,101 @@ std::shared_ptr<AsyncDNS> AsyncDNS::query(const char* hostname, std::shared_ptr<
     current.reset(new AsyncDNS());
   }
 
-  #if __cplusplus >= 201402L
-  using std::make_unique;
+  #ifdef ARDUINO_ARCH_ESP32
+  if (!strchr(hostname, '.')) {
+    // tis is a mDNS query if name does not contain . (.local must be stripped prior to lookup)
+    // WARNING: Requires mdns_init() to be called prior (caller should init mDNS).
+    mdns_search_once_t* search = mdns_query_async_new(hostname, nullptr, nullptr, MDNS_TYPE_A, 2500, 1, nullptr); // 2.5s timeout
+    if (!search) {
+      current->_status = result::Error;
+      current->_errorcount++;
+    } else {
+      // if current search is not null clean it
+      if (current->_search) mdns_query_async_delete(current->_search);
+      current->_status = result::Busy;
+      current->_search = search;
+    }
+  } else
   #endif
+  {
+    #if __cplusplus >= 201402L
+    using std::make_unique;
+    #endif
+    // create a pointer copy of "current" (increase its reference count) on heap to be passed to C callback
+    // if attaching callback is unsuccessful, we do not .release() unique_ptr (it is disposed at end of scope which reduces reference count)
+    std::unique_ptr<std::shared_ptr<AsyncDNS>> callback_state = make_unique<std::shared_ptr<AsyncDNS>>(current);
+    if (!callback_state) return {};
 
-  std::unique_ptr<std::shared_ptr<AsyncDNS>> callback_state = make_unique<std::shared_ptr<AsyncDNS>>(current);
-  if (!callback_state) return {};
-
-  current->_status = result::Busy;
-  err_t err = dns_gethostbyname(hostname, &current->_raw_addr, _dns_callback, callback_state.get());
-  if (err == ERR_OK) {
-    current->_status = result::Success; // result already in cache
-  } else if (err == ERR_INPROGRESS) {
-    callback_state.release(); // belongs to the callback now
-  } else {
-    current->_status = result::Error;
-    current->_errorcount++;
+    err_t err = dns_gethostbyname(hostname, &current->_raw_addr, _dns_callback, callback_state.get()); // pass "current" to callback via unique_ptr
+    if (err == ERR_OK) {
+      current->_status = result::Success; // result already in cache
+    } else if (err == ERR_INPROGRESS) {
+      current->_status = result::Busy;
+      callback_state.release(); // shared_ptr "current" belongs to the callback now
+    } else {
+      current->_status = result::Error;
+      current->_errorcount++;
+    }
   }
   return current;
 }
 
+const AsyncDNS::result AsyncDNS::status() {
+  #ifdef ARDUINO_ARCH_ESP32
+  if (_search) {
+    // mDNS search is still active
+    mdns_result_t* results = nullptr;
+    uint8_t num_results = 0;
+  
+    bool completed = mdns_query_async_get_results(_search, 0, &results, &num_results);
+    bool found = false;
+  
+    if (completed) {
+      //DEBUG_PRINTLN(F("DNS search completed"));
+      for (mdns_result_t* r = results; r != nullptr && !found; r = r->next) {
+        for (mdns_ip_addr_t* a = r->addr; a != nullptr; a = a->next) {
+          if (a->addr.type == IPADDR_TYPE_V4) {
+            _raw_addr.type = a->addr.type;
+            _raw_addr.u_addr.ip4.addr = a->addr.u_addr.ip4.addr;
+            found = true;
+            break;
+          }
+        }
+      }
+    }
+    if (results) mdns_query_results_free(results);
+    // once the search is completed (either received response or timed-out) when you
+    // get results the search is cleared and subsequent mdns_query_async_get_result() will
+    // only provide empty IP address (did not research why is that so)
+    if (completed) {
+      // Delete only after the search has finished.
+      mdns_query_async_delete(_search);
+      _search = nullptr;
+    }
+  
+    // Publish the result.
+    if (!completed) _status = result::Busy;
+    else if (found) _status = result::Success;
+    else {
+      _errorcount++;
+      _status = result::Error;
+    }
+  }
+  #endif
+  return _status;
+}
+
 // get the IP once Success is returned
 const IPAddress AsyncDNS::getIP() const {
-  if (_status != result::Success) return IPAddress(0,0,0,0);
-  #ifdef ARDUINO_ARCH_ESP32
-    return IPAddress(_raw_addr.u_addr.ip4.addr);
-  #else
-    return IPAddress(_raw_addr.addr);
-  #endif
+  IPAddress ip(0,0,0,0);
+  if (_status == result::Success) {
+    #ifdef ARDUINO_ARCH_ESP32
+    ip = _raw_addr.u_addr.ip4.addr;
+    #else
+    ip = _raw_addr.addr;
+    #endif
+  }
+  return ip;
 }
 
 // callback for dns_gethostbyname(), called when lookup is complete or timed out
@@ -94,7 +177,7 @@ void AsyncDNS::_dns_callback(const char *name, const ip_addr_t *ipaddr, void *ar
     instance._status = result::Error; // note: if query timed out (~5s), DNS lookup is broken until WiFi connection is reset (IDF V4 bug)
     instance._errorcount++;
   }
-  delete instance_ptr;
+  delete instance_ptr;  // shared_pointer (reduce reference count)
 }
 
 
@@ -376,95 +459,90 @@ int getSignalQuality(int rssi)
 }
 
 
-IPAddress resolveHostname(const String &hostname, bool blocking) {
+IPAddress resolveHostname(const char *hostname, bool blocking) {
   static std::shared_ptr<AsyncDNS> DNSlookup;
   IPAddress clnt{0,0,0,0};
 
+  if (!hostname || *hostname == '\0') {
+    DEBUG_PRINTLN(F("DNS Host name empty!"));
+    return clnt;
+  }
   if (clnt.fromString(hostname)) {
-    DEBUG_PRINT(F("Host as IP ")); DEBUG_PRINTLN(hostname);
+    DEBUG_PRINT(F("DNS Host as IP ")); DEBUG_PRINTLN(hostname);
+    return clnt;
+  }
+  if (!WLED_CONNECTED) {
+    DEBUG_PRINTLN(F("DNS Not connected!"));
     return clnt;
   }
 
   static const String *prevHostname = nullptr;
-  if (prevHostname && *prevHostname != hostname) return clnt; // prevent new query while previous query is still running
+  if (prevHostname && prevHostname->length() != strlen(hostname) && !strcmp(prevHostname->c_str(), hostname)) return clnt; // prevent new query while previous query is still running
 
-  if (WLED_CONNECTED && hostname.length() > 0) {
-    #ifdef ARDUINO_ARCH_ESP32
-    if (mDNSenabled) {
-      #ifdef WLED_DEBUG
-      unsigned long start = millis();
-      #endif    
-      String mDNSname = hostname;
-      mDNSname.toLowerCase(); // make sure we have a lowercase hostname
-      int pos = mDNSname.indexOf(F(".local"));
-      if (pos > 0) mDNSname.remove(pos); // remove .local domain if present (and anything following it)
-      if (mDNSname.indexOf('.') < 0) {
-        DEBUG_PRINT(F("mDNS resolving ")); DEBUG_PRINTLN(hostname);
-        clnt = MDNS.queryHost(mDNSname.c_str());
-        DEBUG_PRINTF_P(PSTR(" took %lums got %s\n"), millis()-start, clnt.toString().c_str());
-        if (clnt != (uint32_t)0) return clnt;
-      }
+  String mDNSname = hostname;
+  mDNSname.toLowerCase(); // make sure we have a lowercase hostname
+
+  #ifdef ARDUINO_ARCH_ESP32
+  int pos = mDNSname.indexOf(F(".local"));
+  if (mDNSenabled && pos > 0) mDNSname.remove(pos); // remove .local domain if present (and anything following it)
+  #endif
+
+  // blocking/non-async query for times when we do not loop
+  if (blocking) {
+    int timeout = 3000; // 3 seconds timeout
+    DNSlookup = AsyncDNS::query(mDNSname.c_str(), DNSlookup); // start async DNS query
+    while (DNSlookup->status() == AsyncDNS::result::Busy && timeout-- > 0) {
+      delay(1);
     }
-    //WiFi.hostByName(hostname.c_str(), clnt); // use full hostname if MDNS failed
-    #else
-    //WiFi.hostByName(hostname.c_str(), clnt, 750); // use full hostname if MDNS failed
-    #endif
-
-    // blocking/non-async query for times when we do not loop
-    if (blocking) {
-      int timeout = 5000; // 5 seconds timeout
-      DNSlookup = AsyncDNS::query(hostname.c_str(), DNSlookup); // start async DNS query
-      while (DNSlookup->status() == AsyncDNS::result::Busy && timeout-- > 0) {
-        delay(1);
-      }
-      if (DNSlookup->status() == AsyncDNS::result::Success) {
-        clnt = DNSlookup->getIP(); // update client IP
-      }
-      //DNSlookup.reset();
-      return clnt;
+    if (DNSlookup->status() == AsyncDNS::result::Success) {
+      clnt = DNSlookup->getIP(); // update client IP
     }
+    DNSlookup.reset(); // release object
+    return clnt;
+  }
 
-    AsyncDNS::result res = DNSlookup ? DNSlookup->status() : AsyncDNS::result::Idle;
-    switch (res) {
-      case AsyncDNS::result::Idle:
-        DEBUG_PRINTF_P(PSTR("DNS query for: %s\n"), hostname.c_str());
-        DEBUG_PRINTF_P(PSTR(" started at %lums\n"), millis());
-        DNSlookup = AsyncDNS::query(hostname.c_str(), DNSlookup); // start dnslookup asynchronously
-        prevHostname = new String(hostname);
-        break;
+  AsyncDNS::result res = DNSlookup ? DNSlookup->status() : AsyncDNS::result::Idle;
+  switch (res) {
+    case AsyncDNS::result::Idle:
+      DEBUG_PRINTF_P(PSTR("DNS query for: %s\n"), mDNSname.c_str());
+      DEBUG_PRINTF_P(PSTR(" started at %lums\n"), millis());
+      DNSlookup = AsyncDNS::query(mDNSname.c_str(), DNSlookup); // start dnslookup asynchronously
+      if (prevHostname) delete prevHostname;  // should not happen but just in case
+      prevHostname = new String(hostname);
+      break;
 
-      case AsyncDNS::result::Busy:
-        DEBUG_PRINTLN(F("DNS busy."));
-        break; // still in progress
+    case AsyncDNS::result::Busy:
+      //DEBUG_PRINTLN(F("DNS busy."));
+      break; // still in progress
 
-      case AsyncDNS::result::Success:
-        DEBUG_PRINTF_P(PSTR("DNS resolved to: %s\n"), DNSlookup->getIP().toString().c_str());
-        DEBUG_PRINTF_P(PSTR(" finished at %lums\n"), millis());
-        clnt = DNSlookup->getIP();
+    case AsyncDNS::result::Success:
+      DEBUG_PRINTF_P(PSTR("DNS resolved to: %s\n"), DNSlookup->getIP().toString().c_str());
+      DEBUG_PRINTF_P(PSTR(" finished at %lums\n"), millis());
+      clnt = DNSlookup->getIP();
+      DNSlookup.reset(); // release shared pointer
+      if (prevHostname) {
+        delete prevHostname;
+        prevHostname = nullptr; // allow next name resolution
+      }
+      break;
+
+    case AsyncDNS::result::Error:
+      DEBUG_PRINTLN(F("DNS query failed"));
+      if (DNSlookup->getErrorCount() > 6) {
+        // after 6 failed attempts (30min), reset network connection as dns is probably stuck (TODO: IDF bug, should be fixed in V5)
+        if (offMode) forceReconnect = true; // do not disturb while LEDs are running
         DNSlookup.reset(); // release shared pointer
         if (prevHostname) {
           delete prevHostname;
           prevHostname = nullptr; // allow next name resolution
         }
-        break;
-
-      case AsyncDNS::result::Error:
-        DEBUG_PRINTLN(F("DNS query failed"));
-        if (DNSlookup->getErrorCount() > 6) {
-          // after 6 failed attempts (30min), reset network connection as dns is probably stuck (TODO: IDF bug, should be fixed in V5)
-          if (offMode) forceReconnect = true; // do not disturb while LEDs are running
-          DNSlookup.reset(); // release shared pointer
-          if (prevHostname) {
-            delete prevHostname;
-            prevHostname = nullptr; // allow next name resolution
-          }
-        } else {
-          // Retry
-          DNSlookup = AsyncDNS::query(hostname.c_str(), DNSlookup);
-        }
-        break;
-    }
+      } else {
+        // Retry
+        DNSlookup = AsyncDNS::query(mDNSname.c_str(), DNSlookup);
+      }
+      break;
   }
+
   return clnt;
 }
 
