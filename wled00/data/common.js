@@ -1,25 +1,33 @@
 var d=document;
 var loc = false, locip, locproto = "http:";
 
-function H(pg="")   { window.open("https://kno.wled.ge/"+pg); }
-function GH()       { window.open("https://github.com/wled/WLED"); }
+function H(p="")    { window.open("https://kno.wled.ge"+p); }
+function GH(p="")   { window.open("https://github.com/wled/WLED"+p); }
 function gId(c)     { return d.getElementById(c); } // getElementById
 function cE(e)      { return d.createElement(e); } // createElement
 function gEBCN(c)   { return d.getElementsByClassName(c); } // getElementsByClassName
-function gN(s)      { return d.getElementsByName(s)[0]; } // getElementsByName
+function gEBN(s)    { return d.getElementsByName(s); } // getElementsByName
+function gN(s)      { return gEBN(s)[0]; } // getElementsByName[0]
+function qSA(s)     { return d.querySelectorAll(s); } // querySelectorAll
 function isE(o)     { return Object.keys(o).length === 0; } // isEmpty
 function isO(i)     { return (i && typeof i === 'object' && !Array.isArray(i)); } // isObject
 function isN(n)     { return !isNaN(parseFloat(n)) && isFinite(n); } // isNumber
 // https://stackoverflow.com/questions/3885817/how-do-i-check-that-a-number-is-float-or-integer
 function isF(n)     { return n === +n && n !== (n|0); } // isFloat
 function isI(n)     { return n === +n && n === (n|0); } // isInteger
+function chrID(x)   { return String.fromCharCode((x<10?48:55)+x); }
 function toggle(el) { gId(el).classList.toggle("hide"); let n = gId('No'+el); if (n) n.classList.toggle("hide"); }
+// HTML entity escaper – use on any remote/user-supplied text inserted into innerHTML
+function esc(s)     { return String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
+function unesc(s)   { return String(s).replace("&quot;","\"").replace("&amp;","&").replace("&gt;",">").replace("&lt;","<").replace("&#39;","'"); }
+// URL sanitizer – blocks javascript: and data: URIs, use for externally supplied URLs for some basic safety
+function safeUrl(u) { return /^https?:\/\//.test(u) ? u : '#'; }
 function tooltip(cont=null) {
-	d.querySelectorAll((cont?cont+" ":"")+"[title]").forEach((element)=>{
+	qSA((cont?cont+" ":"")+"[title]").forEach((element)=>{
 		element.addEventListener("mouseover", ()=>{
 			// save title
 			element.setAttribute("data-title", element.getAttribute("title"));
-			const tooltip = d.createElement("span");
+			const tooltip = cE("span");
 			tooltip.className = "tooltip";
 			tooltip.textContent = element.getAttribute("title");
 
@@ -42,7 +50,7 @@ function tooltip(cont=null) {
 		});
 
 		element.addEventListener("mouseout", ()=>{
-			d.querySelectorAll('.tooltip').forEach((tooltip)=>{
+			qSA('.tooltip').forEach((tooltip)=>{
 				tooltip.classList.remove("visible");
 				d.body.removeChild(tooltip);
 			});
@@ -51,25 +59,80 @@ function tooltip(cont=null) {
 		});
 	});
 };
+// sequential loading of external resources (JS or CSS) with retry, calls init() when done
+function loadResources(files, init = undefined) {
+	let j = [], c = [];
+	files.forEach(e=>{
+		let x = e.substring(e.lastIndexOf('.')+1);
+		if (x == 'css') c.push(e);
+		if (x == 'js') j.push(e);
+	});
+	loadJS(j, false, ()=>{loadCss(c)}, init);
+}
+function loadCss(files) {
+	var r = 3;
+	const next = () => {
+		if (files.length) {
+			const file = files.shift();
+			let ext = file.substring(file.lastIndexOf('.')+1)
+			if (ext.substring(0,3) == 'css') {
+				let el = cE('link');
+				el.rel = 'stylesheet';
+				el.href = file.substring(0,4) == 'http' ? file : getURL(file);
+				el.onload = () => {
+					r = 3;
+					setTimeout(next,10); // give ESP some slack
+				};
+				el.onerror = () => {
+					if (r--) {
+						files.unshift(file); // retry
+						setTimeout(next, 150);
+					}
+				};
+				const st = d.head.querySelector('style');
+				if (st) d.head.insertBefore(el, st); // insert before any <style> to allow overrides
+				else d.head.appendChild(el);
+			}
+		}
+	};
+	next();
+}
 // https://www.educative.io/edpresso/how-to-dynamically-load-a-js-file-in-javascript
-function loadJS(FILE_URL, async = true, preGetV = undefined, postGetV = undefined) {
-	let scE = d.createElement("script");
-	scE.setAttribute("src", FILE_URL);
-	scE.setAttribute("type", "text/javascript");
-	scE.setAttribute("async", async);
-	d.body.appendChild(scE);
-	// success event 
-	scE.addEventListener("load", () => {
-		//console.log("File loaded");
-		if (preGetV) preGetV();
-		GetV();
-		if (postGetV) postGetV();
-	});
-	// error event
-	scE.addEventListener("error", (ev) => {
-		console.log("Error on loading file", ev);
-		alert("Loading of configuration script failed.\nIncomplete page data!");
-	});
+function loadJS(files, async = true, preGetV = undefined, postGetV = undefined) {
+	if (!Array.isArray(files)) files = [files]; // compatibility with old API
+	var r = 3;
+	const next = () => {
+		if (files.length) {
+			const file = files.shift();
+			let ext = file.substring(file.lastIndexOf('.')+1)
+			if (ext.substring(0,2) == 'js') {
+				let el = cE('script');
+				el.async = async;
+				el.src = file.substring(0,4) == 'http' ? file : getURL(file);
+				el.type = "text/javascript";
+				el.onload = () => {
+					r = 3; // reset retry counter
+					setTimeout(next,10); // give ESP some slack
+				};
+				el.onerror = (e) => {
+					console.log("Error loading JS file", e);
+					// retry & reduce retry count
+					if (r--) {
+						files.unshift(file);
+						setTimeout(next, 150);
+					} else {
+						alert("Loading script failed.\nIncomplete page data!");
+					}
+				};
+				d.body.appendChild(el);
+			}
+		} else if (!async) {
+			if (preGetV) preGetV();
+			try { GetV(); } catch (e) {} // GetV() injected by settings script
+			if (postGetV) postGetV();
+		}
+	};
+	next();
 }
 function getLoc() {
 	let l = window.location;
@@ -97,21 +160,41 @@ function B()          { window.open(getURL("/settings"),"_self"); }
 var timeout;
 function showToast(text, error = false) {
 	var x = gId("toast");
-	if (!x) return;
+	if (!x) {
+		x = cE('div');
+		x.id="toast";
+		d.body.appendChild(x);
+	}
 	x.innerHTML = text;
-	x.className = error ? "error":"show";
+	x.className = error ? "error" : "show";
 	clearTimeout(timeout);
 	x.style.animation = 'none';
-	timeout = setTimeout(function(){ x.className = x.className.replace("show", ""); }, 2900);
+	timeout = setTimeout(()=>x.remove(), 3000+(error*7000));
 }
 function uploadFile(fileObj, name) {
 	var req = new XMLHttpRequest();
-	req.addEventListener('load', function(){showToast(this.responseText,this.status >= 400)});
-	req.addEventListener('error', function(e){showToast(e.stack,true);});
-	req.open("POST", "/upload");
+	req.onload = (e)=>{showToast(e.target.responseText,e.target.status >= 400);};
+	req.onerror = (e)=>{showToast(e.stack,true);};
+	req.open("POST", getURL("/upload"));
 	var formData = new FormData();
 	formData.append("data", fileObj.files[0], name);
 	req.send(formData);
 	fileObj.value = '';
 	return false;
+}
+// connect to WebSocket, use parent WS or open new, callback function gets passed the new WS object
+function connectWs(onOpenMsg) {
+	let ws = top?.window?.ws;
+	// reuse if open
+	if (ws && ws.readyState === WebSocket.OPEN) {
+		if (onOpenMsg) ws.send(onOpenMsg);
+	} else {
+		// create new ws connection
+		getLoc(); // ensure globals are up to date
+		let url = loc ? getURL('/ws').replace("http", "ws") : "ws://" + window.location.hostname + "/ws";
+		ws = new WebSocket(url);
+		ws.binaryType = "arraybuffer";
+		if (onOpenMsg) ws.onopen = () => ws.send(onOpenMsg);
+	}
+	return ws;
 }

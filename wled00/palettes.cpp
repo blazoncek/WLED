@@ -468,8 +468,8 @@ const byte Atlantica_gp[] PROGMEM = {
   const byte C9_new_gp[] PROGMEM = {
     0, 255,   5,   0, //red
    60, 255,   5,   0,
-   61, 196,  57,   2, //amber (start 61?)
-  120, 196,  57,   2,
+   61, 224, 142,   2, //amber (start 61?)
+  120, 224, 142,   2,
   121,   6, 126,   2, //green (start 126?)
   180,   6, 126,   2,
   181,   4,  30, 114, //blue (start 191?)

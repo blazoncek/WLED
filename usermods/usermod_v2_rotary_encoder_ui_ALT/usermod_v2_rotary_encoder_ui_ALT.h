@@ -9,7 +9,7 @@
 // v2 usermod that provides a rotary encoder-based UI.
 //
 // This usermod allows you to control:
-// 
+//
 // * Brightness
 // * Selected Effect
 // * Effect Speed
@@ -19,7 +19,7 @@
 // Change between modes by pressing a button.
 //
 // Dependencies
-// * This Usermod works best coupled with 
+// * This Usermod works best coupled with
 //   FourLineDisplayUsermod.
 //
 // If FourLineDisplayUsermod is used the folowing options are also enabled
@@ -169,7 +169,7 @@ class RotaryEncoderUIUsermod : public Usermod {
     uint16_t currentHue1;       // default boot color
     byte currentSat1;
     uint8_t currentCCT;
-    
+
   #ifdef USERMOD_FOUR_LINE_DISPLAY
     FourLineDisplayUsermod *display;
   #else
@@ -238,7 +238,7 @@ class RotaryEncoderUIUsermod : public Usermod {
 
     /**
      * Return an array of mode or palette names from the JSON string.
-     * They don't end in '\0', they end in '"'. 
+     * They don't end in '\0', they end in '"'.
      */
     const char **re_findModeStrings(const char json[], int numModes);
 
@@ -352,7 +352,7 @@ class RotaryEncoderUIUsermod : public Usermod {
     /**
      * restore the changeable values
      * readFromConfig() is called before setup() to populate properties from values stored in cfg.json
-     * 
+     *
      * The function should return true if configuration was successfully loaded or false if there was no configuration.
      */
     bool readFromConfig(JsonObject &root) override;
@@ -416,7 +416,7 @@ void RotaryEncoderUIUsermod::sortModesAndPalettes() {
 }
 
 byte *RotaryEncoderUIUsermod::re_initIndexArray(int numModes) {
-  byte *indexes = (byte *)p_malloc(sizeof(byte) * numModes);
+  byte *indexes = (byte *)d_malloc(sizeof(byte) * numModes);
   for (unsigned i = 0; i < numModes; i++) {
     indexes[i] = i;
   }
@@ -425,10 +425,10 @@ byte *RotaryEncoderUIUsermod::re_initIndexArray(int numModes) {
 
 /**
  * Return an array of mode or palette names from the JSON string.
- * They don't end in '\0', they end in '"'. 
+ * They don't end in '\0', they end in '"'.
  */
 const char **RotaryEncoderUIUsermod::re_findModeStrings(const char json[], int numModes) {
-  const char **modeStrings = (const char **)p_malloc(sizeof(const char *) * numModes);
+  const char **modeStrings = (const char **)d_malloc(sizeof(const char *) * numModes);
   uint8_t modeIndex = 0;
   bool insideQuotes = false;
   // advance past the mark for markLineNum that may exist.
@@ -519,7 +519,7 @@ void RotaryEncoderUIUsermod::setup()
 
   loopTime = millis();
 
-  currentCCT = (approximateKelvinFromRGB(RGBW32(colPri[0], colPri[1], colPri[2], colPri[3])) - 1900) >> 5;
+  currentCCT = (approximateKelvinFromRGB(colPri) - 1900) >> 5;
 
   if (!initDone) sortModesAndPalettes();
 
@@ -540,11 +540,11 @@ void RotaryEncoderUIUsermod::setup()
 
 /*
   * loop() is called continuously. Here you can check for events, read sensors, etc.
-  * 
+  *
   * Tips:
   * 1. You can use "if (WLED_CONNECTED)" to check for a successful network connection.
   *    Additionally, "if (WLED_MQTT_CONNECTED)" is available to check for a connection to an MQTT broker.
-  * 
+  *
   * 2. Try to avoid using the delay() function. NEVER use delays longer than 10 milliseconds.
   *    Instead, use a timer check as shown here.
   */
@@ -557,7 +557,7 @@ void RotaryEncoderUIUsermod::loop()
   // Initialize effectCurrentIndex and effectPaletteIndex to
   // current state. We do it here as (at least) effectCurrent
   // is not yet initialized when setup is called.
-  
+
   if (!currentEffectAndPaletteInitialized) {
     findCurrentEffectAndPalette();
   }
@@ -606,7 +606,7 @@ void RotaryEncoderUIUsermod::loop()
           case  4: strcpy_P(lineBuffer, PSTR("Effect")); changedState = true; break;
           case  5: strcpy_P(lineBuffer, PSTR("Main Color")); changedState = true; break;
           case  6: strcpy_P(lineBuffer, PSTR("Saturation")); changedState = true; break;
-          case  7: 
+          case  7:
             if (!(strip.getSegment(applyToAll ? strip.getFirstSelectedSegId() : strip.getMainSegmentId()).getLightCapabilities() & 0x04)) newState++;
             else { strcpy_P(lineBuffer, PSTR("CCT")); changedState = true; }
             break;
@@ -728,9 +728,7 @@ bool RotaryEncoderUIUsermod::changeState(const char *stateName, byte markedLine,
 void RotaryEncoderUIUsermod::lampUdated() {
   //call for notifier -> 0: init 1: direct change 2: button 3: notification 4: nightlight 5: other (No notification)
   // 6: fx changed 7: hue 8: preset cycle 9: blynk 10: alexa
-  //setValuesFromFirstSelectedSeg(); //to make transition work on main segment (should no longer be required)
   stateUpdated(CALL_MODE_BUTTON);
-  updateInterfaces(CALL_MODE_BUTTON);
 }
 
 void RotaryEncoderUIUsermod::changeBrightness(bool increase) {
@@ -922,16 +920,16 @@ void RotaryEncoderUIUsermod::changeHue(bool increase){
 #endif
   currentHue1 = max(min((increase ? currentHue1+fadeAmount : currentHue1-fadeAmount), 255), 0);
   colorHStoRGB(currentHue1*256, currentSat1, colPri);
-  stateChanged = true; 
+  stateChanged = true;
   if (applyToAll) {
     for (unsigned i=0; i<strip.getSegmentsNum(); i++) {
       Segment& seg = strip.getSegment(i);
       if (!seg.isActive()) continue;
-      seg.colors[0] = RGBW32(colPri[0], colPri[1], colPri[2], colPri[3]);
+      seg.colors[0] = colPri;
     }
   } else {
     Segment& seg = strip.getSegment(strip.getMainSegmentId());
-    seg.colors[0] = RGBW32(colPri[0], colPri[1], colPri[2], colPri[3]);
+    seg.colors[0] = colPri;
   }
   lampUdated();
 #ifdef USERMOD_FOUR_LINE_DISPLAY
@@ -956,11 +954,11 @@ void RotaryEncoderUIUsermod::changeSat(bool increase){
     for (unsigned i=0; i<strip.getSegmentsNum(); i++) {
       Segment& seg = strip.getSegment(i);
       if (!seg.isActive()) continue;
-      seg.colors[0] = RGBW32(colPri[0], colPri[1], colPri[2], colPri[3]);
+      seg.setColor(0, colPri.color32);
     }
   } else {
     Segment& seg = strip.getSegment(strip.getMainSegmentId());
-    seg.colors[0] = RGBW32(colPri[0], colPri[1], colPri[2], colPri[3]);
+    seg.setColor(0, colPri.color32);
   }
   lampUdated();
 #ifdef USERMOD_FOUR_LINE_DISPLAY
@@ -1091,7 +1089,7 @@ void RotaryEncoderUIUsermod::addToConfig(JsonObject &root) {
 }
 
 void RotaryEncoderUIUsermod::appendConfigData() {
-  oappend(F("addInfo('Rotary-Encoder:PCF8574-address',1,'<i>(not hex!)</i>');"));
+  oappend(F("addI('Rotary-Encoder:PCF8574-address',1,'<i>(not hex!)</i>');"));
   oappend(F("d.extra.push({'Rotary-Encoder':{pin:[['P0',100],['P1',101],['P2',102],['P3',103],['P4',104],['P5',105],['P6',106],['P7',107]]}});"));
 }
 

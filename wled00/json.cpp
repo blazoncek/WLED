@@ -12,73 +12,17 @@
 /*
  * JSON API (De)serialization
  */
-namespace {
-  typedef struct {
-    CRGBA    colors[NUM_COLORS];
-    uint16_t start;
-    uint16_t stop;
-    uint16_t offset;
-    uint16_t grouping;
-    uint16_t spacing;
-    uint16_t startY;
-    uint16_t stopY;
-    uint16_t options;
-    uint8_t  mode;
-    uint8_t  palette;
-    uint8_t  opacity;
-    uint8_t  speed;
-    uint8_t  intensity;
-    uint8_t  custom1;
-    uint8_t  custom2;
-    uint8_t  custom3;
-    bool     check1;
-    bool     check2;
-    bool     check3;
-    uint8_t  blendMode;
-    uint8_t  zoomAmount;
-    uint8_t  rotateSpeed;
-  } SegmentCopy;
+//simple macro for ArduinoJSON's or syntax
+#define CJSON(a,b) a = b | a
 
-  uint8_t differs(const Segment& b, const SegmentCopy& a) {
-    uint8_t d = 0;
-    if (a.start != b.start)         d |= SEG_DIFFERS_BOUNDS;
-    if (a.stop != b.stop)           d |= SEG_DIFFERS_BOUNDS;
-    if (a.offset != b.offset)       d |= SEG_DIFFERS_GSO;
-    if (a.grouping != b.grouping)   d |= SEG_DIFFERS_GSO;
-    if (a.spacing != b.spacing)     d |= SEG_DIFFERS_GSO;
-    if (a.opacity != b.opacity)     d |= SEG_DIFFERS_BRI;
-    if (a.mode != b.mode)           d |= SEG_DIFFERS_FX;
-    if (a.speed != b.speed)         d |= SEG_DIFFERS_FX;
-    if (a.intensity != b.intensity) d |= SEG_DIFFERS_FX;
-    if (a.palette != b.palette)     d |= SEG_DIFFERS_FX;
-    if (a.custom1 != b.custom1)     d |= SEG_DIFFERS_FX;
-    if (a.custom2 != b.custom2)     d |= SEG_DIFFERS_FX;
-    if (a.custom3 != b.custom3)     d |= SEG_DIFFERS_FX;
-    if (a.check1 != b.check1)       d |= SEG_DIFFERS_FX;
-    if (a.check2 != b.check2)       d |= SEG_DIFFERS_FX;
-    if (a.check3 != b.check3)       d |= SEG_DIFFERS_FX;
-    if (a.startY != b.startY)       d |= SEG_DIFFERS_BOUNDS;
-    if (a.stopY != b.stopY)         d |= SEG_DIFFERS_BOUNDS;
-    if (a.blendMode != b.blendMode) d |= SEG_DIFFERS_OPT;
-    if (a.zoomAmount != b.zoomAmount)   d |= SEG_DIFFERS_OPT;
-    if (a.rotateSpeed != b.rotateSpeed) d |= SEG_DIFFERS_OPT;
-
-    //bit pattern: (msb first)
-    // set:2, sound:2, mapping:3, transposed, mirrorY, reverseY, [reset,] paused, mirrored, on, reverse, [selected]
-    if ((a.options & 0b1111111111011110U) != (b.options & 0b1111111111011110U)) d |= SEG_DIFFERS_OPT;
-    if ((a.options & 0x0001U) != (b.options & 0x0001U))                         d |= SEG_DIFFERS_SEL;
-    for (unsigned i = 0; i < NUM_COLORS; i++) if (a.colors[i] != b.colors[i])   d |= SEG_DIFFERS_COL;
-
-    return d;
-  }
-}
-
+// we may be called during strip.service() so we should not modify segments directly while effects are executing
+// that's why we save changes int Segment::Parameters struct and stash (strip.addSegmentUpdate()) them for later application
+// the only Segment parameters that can be modified without any side effects are: set, selected, reset
 static bool deserializeSegment(JsonObject elem, byte it, byte presetId)
 {
   byte id = elem["id"] | it;
   if (id >= WS2812FX::getMaxSegments()) return false;
 
-  bool newSeg = false;
   int stop = elem["stop"] | -1;
 
   // append segment
@@ -91,58 +35,29 @@ static bool deserializeSegment(JsonObject elem, byte it, byte presetId)
     if (len <= 0 || stop <= 0 || 2*(sizeof(uint32_t)*len + sizeof(Segment) + FAIR_DATA_PER_SEG) > (getFreeHeapSize() - MIN_HEAP_SIZE)) return false;
     strip.appendSegment(start, stop, startY, stopY);
     id = strip.getSegmentsNum()-1;  // segments are added at the end of list
-    newSeg = true;
   }
 
   //DEBUG_PRINTLN(F("-- JSON deserialize segment."));
   Segment& seg = strip.getSegment(id);
-  // we do not want to make segment copy as it may use a lot of RAM (effect data and pixel buffer)
-  // so we will create a copy of segment options and compare it with original segment when done processing
-  SegmentCopy prev = {
-    {seg.colors[0], seg.colors[1], seg.colors[2]},
-    seg.start,
-    seg.stop,
-    seg.offset,
-    seg.grouping,
-    seg.spacing,
-    seg.startY,
-    seg.stopY,
-    seg.options,
-    seg.mode,
-    seg.palette,
-    seg.opacity,
-    seg.speed,
-    seg.intensity,
-    seg.custom1,
-    seg.custom2,
-    seg.custom3,
-    seg.check1,
-    seg.check2,
-    seg.check3,
-    seg.blendMode,
-    seg.zoomAmount,
-    seg.rotateSpeed
-  };
 
-  int start = elem["start"] | seg.start;
+  int start = seg.start;
+  CJSON(start, elem["start"]);
+  if (start < 0) start = 0;
   if (stop < 0) {
-    int len = elem["len"];
-    stop = (len > 0) ? start + len : seg.stop;
+    int len = elem["len"] | -1;
+    if (len >= 0) stop = start + len; // if "stop" is not set and "len" is missing, do not change existing stop (len==0 will deactivate segment)
+    else stop = seg.stop;
   }
-  // 2D segments
-  int startY = elem["startY"] | seg.startY;
-  int stopY = elem["stopY"] | seg.stopY;
+  int len = stop - start;
 
   //repeat, multiplies segment until all LEDs are used, or max segments reached
   bool repeat = elem["rpt"] | false;
-  if (repeat && stop>0) {
+  if (repeat && len > 0) {
     elem.remove("id");  // remove for recursive call
     elem.remove("rpt"); // remove for recursive call
     elem.remove("n");   // remove for recursive call
-    unsigned len = stop - start;
-    for (size_t i=id+1; i<WS2812FX::getMaxSegments(); i++) {
-      start = start + len;
-      if (start >= strip.getLengthTotal()) break;
+    start += len;       // repeated segments start after original segment
+    for (size_t i = id + 1; i < WS2812FX::getMaxSegments() && start < (int)strip.getLengthTotal(); i++, start += len) {
       //TODO: add support for 2D
       elem["start"] = start;
       elem["stop"]  = start + len;
@@ -152,6 +67,12 @@ static bool deserializeSegment(JsonObject elem, byte it, byte presetId)
     return true;
   }
 
+  // name is set directly (even though it may happen during rendering)
+  // to conserve RAM since transition will take care of releasing old name
+  // buffer. if transitions are not enabled then there is a possibility
+  // that mode_2Dscrollingtext() may use old buffer (read after free) during
+  // single frame rendering (one frame only; read-only access) but it has a
+  // safety workaround implemented (captures and compare name pointer)
   if (elem["n"]) {
     // name field exists
     const char * name = elem["n"].as<const char*>();
@@ -160,71 +81,99 @@ static bool deserializeSegment(JsonObject elem, byte it, byte presetId)
     // clearing or setting segment without name field
     seg.clearName();
   }
+  // we can apply "set" and "sel" directly as they don't affect runtime
+  CJSON(seg.set, elem[F("set")]);
+  seg.selected = getBoolVal(elem["sel"], seg.selected);
 
-  uint16_t grp       = elem["grp"] | seg.grouping;
-  uint16_t spc       = elem[F("spc")] | seg.spacing;
-  uint16_t of        = seg.offset;
-  uint8_t  rotateSpeed = elem["rS"] | seg.rotateSpeed;
-  uint8_t  zoomAmount  = elem["zA"] | seg.zoomAmount;
-  bool     zoomWrap    = getBoolVal(elem["zW"], seg.zoomWrap);
-  bool     zoomMirror  = getBoolVal(elem["zM"], seg.zoomMirror);
-  uint8_t  map1D2D   = elem["m12"] | seg.map1D2D;
-  uint8_t  set       = elem[F("set")] | seg.set;
-  bool     selected  = getBoolVal(elem["sel"], seg.selected);
-  bool     reverse   = getBoolVal(elem["rev"], seg.reverse);
-  bool     mirror    = getBoolVal(elem["mi"] , seg.mirror);
-  #ifndef WLED_DISABLE_2D
-  bool     reverse_y = getBoolVal(elem["rY"]   , seg.reverse_y);
-  bool     mirror_y  = getBoolVal(elem["mY"]   , seg.mirror_y);
-  bool     transpose = getBoolVal(elem[F("tp")], seg.transpose);
-  #endif
+  // we do not want to make segment copy as it may use a lot of RAM (effect data and pixel buffer)
+  // so we will create a copy of segment parameters and compare it with original segment when done processing
+  Segment::Parameters segPar(seg);
+  segPar.start = start;
+  segPar.stop = stop;
 
-  // if segment's virtual dimensions change we need to restart effect (segment blending and PS rely on dimensions)
-  if (seg.mirror != mirror) seg.markForReset();
-  #ifndef WLED_DISABLE_2D
-  if (seg.mirror_y != mirror_y || seg.transpose != transpose) seg.markForReset();
-  #endif
-
-  int len = (stop > start) ? stop - start : 1;
-  int offset = elem[F("of")] | INT32_MAX;
-  if (offset != INT32_MAX) {
-    int offsetAbs = abs(offset);
-    if (offsetAbs > len - 1) offsetAbs %= len;
-    if (offset < 0) offsetAbs = len - offsetAbs;
-    of = offsetAbs;
+  // lx parser
+  #ifdef WLED_ENABLE_LOXONE
+  int lx = elem[F("lx")] | -1;
+  bool loxoneChanged = false;
+  if (lx >= 0) {
+    loxoneChanged |= parseLx(lx, segPar.colors[0]);
   }
-  if (stop > start && of > len -1) of = len -1;
+  int ly = elem[F("ly")] | -1;
+  if (ly >= 0) {
+    loxoneChanged |= parseLx(ly, segPar.colors[1]);
+  }
+  // old/legacy behaviour: when receiving Loxone always turn On and disable nightlight
+  if (loxoneChanged) {
+    if (bri == 0) toggleOnOff();
+    bri = 255;
+    nightlightActive = false;
+  }
+  #endif
 
-  if (newSeg || !strip.isServicing()) {
-    // update new segment or segment not being serviced
-    seg.setGeometry(start, stop, grp, spc, of, startY, stopY, map1D2D);
-    seg.refreshLightCapabilities(); // fix for #3403
-    if (seg.stop == 0) return true;
-  } else {
-    // schedule segment geometry update (to prevent issues if effect is running)
-    if (seg.start != start || seg.stop != stop || seg.startY != startY || seg.stopY != stopY ||
-        seg.grouping != grp || seg.spacing != spc || seg.offset != of || seg.map1D2D != map1D2D) {
-      strip.addSegmentGeometryUpdate(id, start, stop, grp, spc, of, startY, stopY, map1D2D);  // needs to set interfaceUpdateCallMode to inform UI of change
+  JsonArray iarr = elem[F("i")]; //setting individual LEDs?
+  if (iarr.isNull()) {
+    // we are not setting individual leds
+
+    // update parameters for later schedule
+    CJSON(segPar.grouping, elem["grp"]);
+    CJSON(segPar.spacing, elem[F("spc")]);
+    CJSON(segPar.map1D2D, elem["m12"]);
+    //CJSON(segPar.set, elem[F("set")]);
+    //segPar.selected   = getBoolVal(elem["sel"], segPar.selected);
+    segPar.reverse    = getBoolVal(elem["rev"], segPar.reverse);
+    segPar.mirror     = getBoolVal(elem["mi"] , segPar.mirror);
+    #ifndef WLED_DISABLE_2D
+    // 2D segments
+    CJSON(segPar.startY, elem["startY"]);
+    CJSON(segPar.stopY, elem["stopY"]);
+    segPar.reverse_y  = getBoolVal(elem["rY"]   , segPar.reverse_y);
+    segPar.mirror_y   = getBoolVal(elem["mY"]   , segPar.mirror_y);
+    segPar.transpose  = getBoolVal(elem[F("tp")], segPar.transpose);
+    CJSON(segPar.rotateSpeed, elem["rS"]);
+    CJSON(segPar.zoomAmount, elem["zA"]);
+    segPar.zoomWrap   = getBoolVal(elem["zW"], segPar.zoomWrap);
+    segPar.zoomMirror = getBoolVal(elem["zM"], segPar.zoomMirror);
+    #endif
+    getVal(elem["sx"], segPar.speed);
+    getVal(elem["ix"], segPar.intensity);
+    getVal(elem["c1"], segPar.custom1);
+    getVal(elem["c2"], segPar.custom2);
+    uint8_t cust3 = segPar.custom3;
+    getVal(elem["c3"], cust3, 0, 31); // we can't pass reference to bitfield
+    segPar.custom3 = constrain(cust3, 0, 31);
+    segPar.check1 = getBoolVal(elem["o1"], segPar.check1);
+    segPar.check2 = getBoolVal(elem["o2"], segPar.check2);
+    segPar.check3 = getBoolVal(elem["o3"], segPar.check3);
+    getVal(elem["bm"], segPar.blendMode, 0, BLEND_MODE_COUNT-1);
+
+    if (len > 0) {
+      // offset only makes sense on 1D segments
+      int offset = elem["of"] | INT32_MAX;
+      if (offset != INT32_MAX) {
+        int offsetAbs = abs(offset);
+        offsetAbs %= len;
+        if (offset < 0) segPar.offset = len - offsetAbs;
+        else            segPar.offset = offsetAbs;
+      }
+      if (segPar.offset > len - 1) segPar.offset = len - 1;
     }
-    if (stop == 0) return true;
-  }
 
-  byte segbri = seg.opacity;
-  if (getVal(elem["bri"], segbri)) {
-    if (segbri > 0) seg.setOpacity(segbri); // use transition
-    seg.setOption(SEG_OPTION_ON, segbri); // use transition
-  }
+    if (getVal(elem["fx"], segPar.mode, 0, strip.getModeCount())) {
+      if (!presetId && currentPlaylist>=0) unloadPlaylist();
+      CJSON(segPar.modeDefaults, elem[F("fxdef")]);
+    }
 
-  seg.setOption(SEG_OPTION_ON, getBoolVal(elem["on"], seg.on)); // use transition
-  seg.freeze = getBoolVal(elem["frz"], seg.freeze);
+    getVal(elem["pal"], segPar.palette, 0, getPaletteCount());
+    if (getVal(elem["bri"], segPar.opacity)) {
+      segPar.on = (bool)segPar.opacity;
+    }
+    segPar.on = getBoolVal(elem["on"], segPar.on);
+    segPar.freeze = getBoolVal(elem["frz"], segPar.freeze);
 
-  seg.setCCT(elem["cct"] | seg.cct);
+    CJSON(segPar.cct, elem["cct"]);
 
-  JsonArray colarr = elem["col"];
-  if (!colarr.isNull())
-  {
-    if (seg.getLightCapabilities() & 3) {
-      // segment has RGB or White
+    JsonArray colarr = elem["col"];
+    if (!colarr.isNull()) {
       for (size_t i = 0; i < NUM_COLORS; i++) {
         // JSON "col" array can contain the following values for each of segment's colors (primary, background, custom):
         // "col":[int|string|object|array, int|string|object|array, int|string|object|array]
@@ -232,26 +181,28 @@ static bool deserializeSegment(JsonObject elem, byte it, byte presetId)
         //   string = hex representation of [WW]RRGGBB or "r" for random color
         //   object = individual channel control {"r":0,"g":127,"b":255,"w":255}, each being optional (valid to send {})
         //   array = direct channel values [r,g,b,w] (w element being optional)
-        uint8_t rgbw[] = {0,0,0,0};
+        CRGBA rgbw(0,0,0,seg.hasWhite()?0:255);
         bool colValid = false;
         JsonArray colX = colarr[i];
         if (colX.isNull()) {
           JsonObject oCol = colarr[i];
           if (!oCol.isNull()) {
             // we have a JSON object for color {"w":123,"r":123,...}; allows individual channel control
-            rgbw[0] = oCol["r"] | seg.colors[i].r;
-            rgbw[1] = oCol["g"] | seg.colors[i].g;
-            rgbw[2] = oCol["b"] | seg.colors[i].b;
-            if (seg.hasWhite()) rgbw[3] = oCol["w"] | seg.colors[i].a;
+            rgbw.r = oCol["r"] | segPar.colors[i].r;
+            rgbw.g = oCol["g"] | segPar.colors[i].g;
+            rgbw.b = oCol["b"] | segPar.colors[i].b;
+            rgbw.a = oCol["w"] | segPar.colors[i].a;
             colValid = true;
           } else {
             const char* hexCol = colarr[i];
-            if (hexCol == nullptr) { //Kelvin color temperature (or invalid), e.g 2400
+            if (hexCol == nullptr) {
+              //Kelvin color temperature (or invalid), e.g 2400
               int kelvin = colarr[i] | -1;
               if (kelvin <  0) continue;
               if (kelvin >  0) colorKtoRGB(kelvin, rgbw);
               colValid = true;
-            } else { //HEX string, e.g. "FFAA00"
+            } else {
+              //HEX RRGGBB[WW] string, e.g. "FFAA00" for RGB
               colValid = colorFromHexString(rgbw, hexCol);
               if (!colValid && tolower(hexCol[0]) == 'r') {
                 setRandomColor(rgbw); // "random" color
@@ -259,82 +210,22 @@ static bool deserializeSegment(JsonObject elem, byte it, byte presetId)
               }
             }
           }
-        } else { //Array of ints (RGB or RGBW color), e.g. [255,160,0]
-          int sz = colX.size();
+        } else {
+          //Array of ints (RGB or RGBW color), e.g. [255,160,0[,0]]
+          size_t sz = min(4U, colX.size());
           if (sz == 0) continue; //do nothing on empty array
           int irgbw[4] = {0,0,0,0};
           copyArray(colX, irgbw, 4);
-          for (size_t c = 0; c < 4; c++) rgbw[c] = constrain(irgbw[c], 0, 255);
+          std::swap(irgbw[0],irgbw[2]); // b=0,g=1,r=2,a/w=3 in CRGBA
+          for (size_t c = 0; c < sz; c++) rgbw[c] = constrain(irgbw[c], 0, 255);
           colValid = true;
         }
-
-        if (!colValid) continue;
-
-        // rgbw[3] is ignored on RGB-only segments (and is forced to 255 in setColor() as opacity)
-        seg.setColor(i, RGBW32(rgbw[0],rgbw[1],rgbw[2],rgbw[3])); // use transition and forces opacity to 255 if segment does not have White channel
-        if (seg.mode == FX_MODE_STATIC) strip.trigger(); //instant refresh
+        if (colValid) segPar.colors[i] = rgbw;
       }
-    } else {
-      // non RGB & non White segment (usually On/Off bus)
-      seg.setColor(0, ULTRAWHITE); // use transition
-      seg.setColor(1, BLACK); // use transition
     }
-  }
+    if (segPar.differsFrom(seg) & (~(SEG_DIFFERS_SEL | SEG_DIFFERS_SET))) strip.addSegmentUpdate(id, segPar);
 
-  // lx parser
-  #ifdef WLED_ENABLE_LOXONE
-  int lx = elem[F("lx")] | -1;
-  if (lx >= 0) {
-    parseLxJson(lx, id, false);
-  }
-  int ly = elem[F("ly")] | -1;
-  if (ly >= 0) {
-    parseLxJson(ly, id, true);
-  }
-  #endif
-
-  seg.rotateSpeed = constrain(rotateSpeed, 0, 15);
-  seg.zoomAmount  = constrain(zoomAmount, 0, 15);
-  seg.zoomWrap    = zoomWrap;
-  seg.zoomMirror  = zoomMirror;
-  seg.set       = constrain(set, 0, 3);
-  seg.selected  = selected;
-  seg.reverse   = reverse;
-  seg.mirror    = mirror;
-  #ifndef WLED_DISABLE_2D
-  seg.reverse_y = reverse_y;
-  seg.mirror_y  = mirror_y;
-  seg.transpose = transpose;
-  #endif
-
-  byte fx = seg.mode;
-  if (getVal(elem["fx"], fx, 0, strip.getModeCount())) {
-    if (!presetId && currentPlaylist>=0) unloadPlaylist();
-    if (fx != seg.mode) seg.setMode(fx, elem[F("fxdef")]); // use transition (WARNING: may change map1D2D causing geometry change)
-  }
-
-  getVal(elem["sx"], seg.speed);
-  getVal(elem["ix"], seg.intensity);
-
-  uint8_t pal = seg.palette;
-  if (seg.getLightCapabilities() & 1) {  // ignore palette for White and On/Off segments
-    if (getVal(elem["pal"], pal, 0, getPaletteCount())) seg.setPalette(pal);
-  }
-
-  getVal(elem["c1"], seg.custom1);
-  getVal(elem["c2"], seg.custom2);
-  uint8_t cust3 = seg.custom3;
-  getVal(elem["c3"], cust3, 0, 31); // we can't pass reference to bitfield
-  seg.custom3 = constrain(cust3, 0, 31);
-
-  seg.check1 = getBoolVal(elem["o1"], seg.check1);
-  seg.check2 = getBoolVal(elem["o2"], seg.check2);
-  seg.check3 = getBoolVal(elem["o3"], seg.check3);
-
-  getVal(elem["bm"], seg.blendMode, 0, BLEND_MODE_COUNT-1);
-
-  JsonArray iarr = elem[F("i")]; //set individual LEDs
-  if (!iarr.isNull()) {
+  } else {
     // set brightness immediately and disable transition
     jsonTransitionOnce = true;
     seg.startTransition(0); // setting transition time to 0 will stop transition in next frame
@@ -351,38 +242,34 @@ static bool deserializeSegment(JsonObject elem, byte it, byte presetId)
     unsigned iSet = 0; //0 nothing set, 1 start set, 2 range set
 
     for (size_t i = 0; i < iarr.size(); i++) {
-      if (iarr[i].is<JsonInteger>()) {
+      if (iarr[i].is<int>()) {
         if (!iSet) {
-          iStart = abs(iarr[i].as<int>());
+          iStart = std::min<int>(std::abs(iarr[i].as<int>()), seg.length()-1);
           iSet++;
         } else {
-          iStop = abs(iarr[i].as<int>());
+          iStop = std::min<int>(std::abs(iarr[i].as<int>()), seg.length());
           iSet++;
         }
       } else { //color
-        uint8_t rgbw[] = {0,0,0,0};
+        CRGBA rgbw(0,0,0,0);
         JsonArray icol = iarr[i];
         if (!icol.isNull()) { //array, e.g. [255,0,0]
+          uint8_t brgbw[] = {0,0,0,0};
           byte sz = icol.size();
-          if (sz > 0 && sz < 5) copyArray(icol, rgbw);
+          if (sz > 0 && sz < 5) copyArray(icol, brgbw);
+          for (size_t c = 0; c < 4; c++) rgbw[c] = brgbw[3-c]; // reverse order in CRGBA
         } else { //hex string, e.g. "FF0000"
-          byte brgbw[] = {0,0,0,0};
           const char* hexCol = iarr[i];
-          if (colorFromHexString(brgbw, hexCol)) {
-            for (size_t c = 0; c < 4; c++) rgbw[c] = brgbw[c];
-          }
+          colorFromHexString(rgbw, hexCol);
         }
 
         if (iSet < 2 || iStop <= iStart) iStop = iStart + 1;
-        uint32_t c = RGBW32(rgbw[0], rgbw[1], rgbw[2], rgbw[3]);
-        while (iStart < iStop) seg.setRawPixelColor(iStart++, c); // sets pixel color without 1D->2D expansion, grouping or spacing
+        while (iStart < iStop) seg.setRawPixelColor(iStart++, rgbw); // sets pixel color without 1D->2D expansion, grouping or spacing (guards against iStart < length())
         iSet = 0;
       }
     }
     strip.trigger(); // force segment update
   }
-  // send UDP/WS if segment options changed (except selection; will also deselect current preset)
-  if (differs(seg, prev) & ~SEG_DIFFERS_SEL) stateChanged = true;
 
   return true;
 }
@@ -397,16 +284,19 @@ bool deserializeState(JsonObject root, byte callMode, byte presetId)
   netDebugEnabled = root[F("debug")] | netDebugEnabled;
   #endif
 
+  // on/off & brightness logic
   bool onBefore = bri;
+  byte briBefore = bri;
   getVal(root["bri"], bri);
-  if (bri != briOld) stateChanged = true;
+  if (bri != briBefore) stateChanged = true; // compare to request start, not briOld (transition origin)
 
   bool on = root["on"] | (bri > 0);
   if (!on != !bri) toggleOnOff();
 
-  if (root["on"].is<const char*>() && root["on"].as<const char*>()[0] == 't') {
+  if (root["on"].is<const char*>() && tolower(root["on"].as<const char*>()[0]) == 't') {
     if (onBefore || !bri) toggleOnOff(); // do not toggle off again if just turned on by bri (makes e.g. "{"on":"t","bri":32}" work)
   }
+  if (!onBefore && on) toggleRelay(on);  // must toggle relay manually
 
   if (bri && !onBefore) { // unfreeze all segments when turning on
     for (size_t s=0; s < strip.getSegmentsNum(); s++) {
@@ -426,8 +316,8 @@ bool deserializeState(JsonObject root, byte callMode, byte presetId)
     }
   }
 
-  blendingStyle = root[F("bs")] | blendingStyle;
-  blendingStyle &= 0x1F;
+  transitionStyle = root[F("bs")] | transitionStyle;
+  transitionStyle &= 0x1F;
 
   // temporary transition (applies only once)
   tr = root[F("tt")] | -1;
@@ -437,7 +327,7 @@ bool deserializeState(JsonObject root, byte callMode, byte presetId)
   }
 
   // global AWM override
-  Bus::setGlobalAWMode(root[F("awm")] | Bus::getGlobalAWMode());  // override AW mode setting
+  Bus::setGlobalAWMode(root[F("awm")] | Bus::getGlobalAWMode());  // temporarily (until reboot or another change) override global AW mode setting
 
   tr = root[F("tb")] | -1;
   if (tr >= 0) strip.timebase = (unsigned long)tr - millis();
@@ -477,20 +367,21 @@ bool deserializeState(JsonObject root, byte callMode, byte presetId)
     if (root["live"].as<bool>()) {
       jsonTransitionOnce = true;
       strip.setTransition(0);
-      realtimeLock(65000);
+      realtimeLock(); // infinite lock
     } else {
       exitRealtime();
       strip.setTransition(transitionDelay);
     }
   }
 
+  if (root[F("rSeg")] | false) root["seg"] = "r"; // make it compatible with wled#5696
   int it = 0;
   JsonVariant segVar = root["seg"];
   if (!segVar.isNull()) {
-    // we may be called during strip.service() so we must not modify segments while effects are executing
-    strip.suspend();
-    strip.waitForIt();
-    if (segVar.is<JsonObject>()) {
+    if (segVar.is<const char *>() && tolower(segVar.as<const char *>()[0]) == 'r') {
+      strip.makeAutoSegments(true);
+      stateChanged = true;
+    } else if (segVar.is<JsonObject>()) {
       int id = segVar["id"] | -1;
       //if "seg" is not an array and ID not specified, apply to all selected/checked segments
       if (id < 0) {
@@ -511,13 +402,20 @@ bool deserializeState(JsonObject root, byte callMode, byte presetId)
         if (deserializeSegment(elem, it++, presetId) && !elem["stop"].isNull() && elem["stop"]==0) deleted++;
       }
       if (strip.getSegmentsNum() > 3 && deleted >= strip.getSegmentsNum()/2U) strip.purgeSegments(); // batch deleting more than half segments
+      if (deleted) stateChanged = true; // if we only deleted segments we still need to set stateChanged
     }
+    // this tries to provide instant UI feedback while waiting max 2 frames
+    // (if service() can't be suspended it will update in next loop() cycle during service() call)
+    // if unsuccessful UI update may happen with 1s delay
+    strip.suspend().waitForIt();
+    strip.applySegmentUpdates();  // is thread and service() safe (will only apply if not service()ing)
     strip.resume();
   }
 
   UsermodManager::readFromJsonState(root);
 
   loadLedmap = root[F("ledmap")] | loadLedmap;
+  if (loadLedmap >= 0) stateResponse = false; // force LED map reload without notification
 
   byte ps = root[F("psave")];
   if (ps > 0 && ps < 251) savePreset(ps, nullptr, root);
@@ -528,9 +426,9 @@ bool deserializeState(JsonObject root, byte callMode, byte presetId)
   // HTTP API commands (must be handled before "ps")
   const char* httpwin = root["win"];
   if (httpwin) {
-    String apireq = "win"; apireq += '&'; // reduce flash string usage
+    String apireq = "win"; apireq += '&'; // reduce RAM string usage
     apireq += httpwin;
-    handleSet(nullptr, apireq, false);    // may set stateChanged
+    handleSet(nullptr, apireq, false);    // calls stateUpdated(CALL_MODE_NO_NOTIFY)
   }
 
   // Applying preset from JSON API has 2 cases: a) "pd" AKA "preset direct" and b) "ps" AKA "preset select"
@@ -549,7 +447,8 @@ bool deserializeState(JsonObject root, byte callMode, byte presetId)
     if (root["win"].isNull() && getVal(root["ps"], presetCycCurr, 1, 250) && presetCycCurr > 0 && presetCycCurr < 251 && presetCycCurr != currentPreset) {
       DEBUG_PRINTF_P(PSTR("Preset select: %d\n"), presetCycCurr);
       // b) preset ID only or preset that does not change state (use embedded cycling limits if they exist in getVal())
-      applyPreset(presetCycCurr, callMode); // async load from file system (only preset ID was specified)
+      //    boot preset may contain "ps":"1~5r" to select random preset in such case we will change callMode from INIT to DIRECT_CHANGE to prevent recursion
+      applyPreset(presetCycCurr, callMode == CALL_MODE_INIT ? CALL_MODE_DIRECT_CHANGE : callMode); // async load from file system (only preset ID was specified)
       return stateResponse;
     } else presetCycCurr = currentPreset; // restore presetCycCurr
   }
@@ -561,17 +460,24 @@ bool deserializeState(JsonObject root, byte callMode, byte presetId)
     else callMode = CALL_MODE_DIRECT_CHANGE;  // possible bugfix for playlist only containing HTTP API preset FX=~
   }
 
-  if (root.containsKey(F("rmcpal")) && root[F("rmcpal")].as<bool>()) {
-    if (customPalettes.size()) {
-      char fileName[32];
-      sprintf_P(fileName, PSTR("/palette%d.json"), customPalettes.size()-1);
-      if (WLED_FS.exists(fileName)) WLED_FS.remove(fileName);
-      loadCustomPalettes();
+  if (root.containsKey(F("rmcpal")) && savedCustomPalettes > 0) {
+    int rmPal = savedCustomPalettes - 1;
+    if (root[F("rmcpal")].is<int>()) {
+      rmPal = root[F("rmcpal")].as<int>();
     }
-  }
+    // switch to Default palette on all affected segments
+    for (size_t s = 0; s < strip.getSegmentsNum(); s++) {
+      Segment &sg = strip.getSegment(s);
+      if (sg.palette == 255 - rmPal) {
+        sg.palette = 0; // change palette without transition (use: sg.setPalette(0) if you want transition)
+        stateChanged = true;
+      }
+    }
+    removeCustomPalette(rmPal);
+}
 
   doAdvancePlaylist = root[F("np")] | doAdvancePlaylist; //advances to next preset in playlist when true
-  
+
   JsonObject wifi = root[F("wifi")];
   if (!wifi.isNull()) {
     bool apMode = getBoolVal(wifi[F("ap")], apActive);
@@ -584,7 +490,7 @@ bool deserializeState(JsonObject root, byte callMode, byte presetId)
       bool pwrOff = getBoolVal(wifi[F("pwrOff")], false);
       if (!wifiOn) {
         if (apActive) WLED::instance().stopAP(pwrOff);
-        else if (Network.isConnected() && !wifiOn) {
+        else if (WLED_CONNECTED && !wifiOn) {
           #ifndef WLED_DISABLE_ESPNOW
           if (pwrOff) stopESPNow();
           #endif
@@ -594,6 +500,7 @@ bool deserializeState(JsonObject root, byte callMode, byte presetId)
         forceReconnect = true;
       staActive = wifiOn;
     }
+    stateResponse = false; // wifi changes do not require state response
   }
 
   if (stateChanged) stateUpdated(callMode);
@@ -674,9 +581,9 @@ void serializeState(JsonObject root, bool forPreset, bool includeBri, bool segme
 {
   if (includeBri) {
     root["on"] = (bri > 0);
-    root["bri"] = briLast;
+    root["bri"] = bri > 0 ? bri : briLast;
     root[F("transition")] = transitionDelay/100; //in 100ms
-    root[F("bs")] = blendingStyle;
+    root[F("bs")] = transitionStyle;
   }
 
   if (!forPreset) {
@@ -693,7 +600,7 @@ void serializeState(JsonObject root, bool forPreset, bool includeBri, bool segme
     nl["dur"] = nightlightDelayMins;
     nl["mode"] = nightlightMode;
     nl[F("tbri")] = nightlightTargetBri;
-    nl[F("rem")] = nightlightActive ? (int)(nightlightDelayMs - (millis() - nightlightStartTime)) / 1000 : -1; // seconds remaining
+    nl[F("rem")] = nightlightActive ? (int)((nightlightDelayMins * 60000U - (millis() - nightlightStartTime)) / 1000) : -1; // seconds remaining
 
     JsonObject udpn = root.createNestedObject("udpn");
     udpn[F("send")] = sendNotificationsRT;
@@ -730,10 +637,10 @@ void serializeState(JsonObject root, bool forPreset, bool includeBri, bool segme
 
 void serializeInfo(JsonObject root)
 {
-  root[F("ver")] = versionString;
+  root[F("ver")] = FPSTR(versionString);
   root[F("vid")] = build;
   root[F("cn")] = F(WLED_CODENAME);
-  root[F("release")] = releaseString;
+  root[F("release")] = FPSTR(releaseString);
 
   JsonObject leds = root.createNestedObject(F("leds"));
   leds[F("count")] = strip.getLengthTotal();
@@ -801,16 +708,17 @@ void serializeInfo(JsonObject root)
 
   root[F("fxcount")] = strip.getModeCount();
   root[F("palcount")] = getPaletteCount();
-  root[F("cpalcount")] = customPalettes.size();   // number of custom palettes
+  root[F("cpalcount")] = (int)savedCustomPalettes; // number of custom palettes
+  root[F("umpalcount")] = (int)(customPalettes.size() > savedCustomPalettes ? customPalettes.size() - savedCustomPalettes : 0);   // non-permanent/usermod paletes
   root[F("cpalmax")] = WLED_MAX_CUSTOM_PALETTES;  // maximum number of custom palettes
 
   JsonArray ledmaps = root.createNestedArray(F("maps"));
-  for (size_t i=0; i<WLED_MAX_LEDMAPS; i++) {
-    if ((ledMaps>>i) & 0x00000001U) {
+  for (size_t i=0,j=0; i<WLED_MAX_LEDMAPS; i++) {
+    if (ledMaps & (1<<i)) {
       JsonObject ledmaps0 = ledmaps.createNestedObject();
       ledmaps0["id"] = i;
       #ifndef ESP8266
-      if (i && ledmapNames[i-1]) ledmaps0["n"] = ledmapNames[i-1];
+      if (i && ledmapNames.size() > j) ledmaps0["n"] = ledmapNames[j++];
       #endif
     }
   }
@@ -827,6 +735,17 @@ void serializeInfo(JsonObject root)
   fs_info["u"] = fsBytesUsed / 1000;
   fs_info["t"] = fsBytesTotal / 1000;
   fs_info[F("pmt")] = presetsModifiedTime;
+#ifndef ESP8266
+  if (sdCard) {
+    JsonObject fs_info_sd = fs_info.createNestedObject(F("sd"));
+    fs_info_sd[F("type")] = SD.cardType();
+    if (SD.cardType() != CARD_NONE) {
+      fs_info_sd[F("size")] = (uint32_t)(SD.cardSize() / 1000000ULL);
+      fs_info_sd["u"] = (uint32_t)(SD.usedBytes() / 1000000ULL);
+      fs_info_sd["t"] = (uint32_t)(SD.totalBytes() / 1000000ULL);
+    }
+  }
+#endif
 
   root[F("ndc")] = nodeListEnabled ? (int)Nodes.size() : -1;
 
@@ -856,13 +775,13 @@ void serializeInfo(JsonObject root)
   root[F("fmode")] = FPSTR(fmode);
   root[F("fspeed")] = ESP.getFlashChipSpeed()/1000000;
   #ifdef WLED_DEBUG
-  root[F("maxalloc")] = getContiguousFreeHeap();
+  root[F("maxalloc")] = getContinuousFreeHeap();
   root[F("resetReason0")] = (int)rtc_get_reset_reason(0);
   root[F("resetReason1")] = (int)rtc_get_reset_reason(1);
   #endif
   root[F("lwip")] = 0; //deprecated
 #else
-  root[F("arch")] = "esp8266";
+  root[F("arch")] = "esp8266"; // must be lowercase (see index.js)
   root[F("core")] = ESP.getCoreVersion();
   root[F("clock")] = ESP.getCpuFreqMHz();
   root[F("flash")] = (ESP.getFlashChipSize()/1024)/1024;
@@ -878,7 +797,7 @@ void serializeInfo(JsonObject root)
   root[F("fmode")] = FPSTR(fmode);
   root[F("fspeed")] = ESP.getFlashChipSpeed()/1000000;
   #ifdef WLED_DEBUG
-  root[F("maxalloc")] = getContiguousFreeHeap();
+  root[F("maxalloc")] = getContinuousFreeHeap();
   root[F("resetReason")] = (int)ESP.getResetInfoPtr()->reason;
   #endif
   root[F("lwip")] = LWIP_VERSION_MAJOR;
@@ -904,22 +823,40 @@ void serializeInfo(JsonObject root)
     if (!netDebugEnabled) os &= ~0x0080;
     #endif
   #endif
+  #ifdef WLED_USE_ETHERNET
+  os += 0x1000;
+  #endif
+  #ifdef WLED_ENABLE_DMX
+  os += 0x800;
+  #endif
   #ifndef WLED_DISABLE_ALEXA
   os += 0x40;
   #endif
-
-  //os += 0x20; // indicated now removed Blynk support, may be reused to indicate another build-time option
-
+  #ifdef WLED_ENABLE_PIXELFORGE
+  os += 0x400;
+  #else
+  os += WLED_FS.exists(F("/pixelforge.htm")) ? 0x400 : 0;
+  #endif
+  #ifdef WLED_ENABLE_PIXART
+  os += 0x200;
+  #else
+  os += WLED_FS.exists(F("/pixart.htm")) ? 0x200 : 0;
+  #endif
+  #ifndef WLED_DISABLE_PXMAGIC
+  os += 0x20; // used to be now removed Blynk support
+  #else
+  os += WLED_FS.exists(F("/pxmagic.htm")) ? 0x20 : 0;
+  #endif
   #ifdef USERMOD_CRONIXIE
   os += 0x10;
   #endif
-  #ifndef WLED_DISABLE_FILESYSTEM
-  os += 0x08;
+  #ifdef WLED_ENABLE_FS_EDITOR
+  os += 0x08; // mandatory file system support
   #endif
   #ifndef WLED_DISABLE_HUESYNC
   os += 0x04;
   #endif
-  #ifdef WLED_ENABLE_ADALIGHT
+  #ifndef WLED_DISABLE_ADALIGHT
   os += 0x02;
   #endif
   #ifndef WLED_DISABLE_OTA
@@ -930,16 +867,14 @@ void serializeInfo(JsonObject root)
   root[F("brand")] = F(WLED_BRAND);
   root[F("product")] = F(WLED_PRODUCT_NAME);
   root["mac"] = escapedMac;
-  char s[16] = "";
-  if (Network.isConnected())
-  {
-    IPAddress localIP = Network.localIP();
-    sprintf(s, "%d.%d.%d.%d", localIP[0], localIP[1], localIP[2], localIP[3]);
-  }
-  root["ip"] = s;
+  #if defined(ARDUINO_ARCH_ESP32) && defined(WLED_USE_ETHERNET)
+  root[F("eth_lnk")] = ETH.linkUp();
+  root[F("eth_spd")] = ETH.linkUp() ? ETH.linkSpeed() : 0;
+  #endif
+  root["ip"] = (char *)(WLED_CONNECTED ? Network.localIP().toString().c_str() : ""); // force string copy (via char *)
 }
 
-void setPaletteColors(JsonArray json, CRGBPalette16 palette)
+static void setPaletteColors(JsonArray json, CRGBPalette16 palette)
 {
     for (int i = 0; i < 16; i++) {
       JsonArray colors =  json.createNestedArray();
@@ -950,8 +885,8 @@ void setPaletteColors(JsonArray json, CRGBPalette16 palette)
       colors.add(color.blue);
     }
 }
-
-void setPaletteColors(JsonArray json, byte* tcp)
+/*
+static void setPaletteColors(JsonArray json, byte* tcp)
 {
     TRGBGradientPaletteEntryUnion* ent = (TRGBGradientPaletteEntryUnion*)(tcp);
     TRGBGradientPaletteEntryUnion u;
@@ -978,7 +913,7 @@ void setPaletteColors(JsonArray json, byte* tcp)
       u = *ent;
     }
 }
-
+*/
 void serializePalettes(JsonObject root, int page)
 {
   CRGBPalette16 tmpPalette;
@@ -1125,7 +1060,7 @@ class LockedJsonResponse: public AsyncJsonResponse {
   // if the lock was not acquired (using JSONBufferGuard class) previous implementation still cleared existing buffer
   inline LockedJsonResponse(JsonDocument* doc, bool isArray) : AsyncJsonResponse(doc, isArray), _holding_lock(true) {};
 
-  virtual size_t _fillBuffer(uint8_t *buf, size_t maxLen) { 
+  virtual size_t _fillBuffer(uint8_t *buf, size_t maxLen) {
     size_t result = AsyncJsonResponse::_fillBuffer(buf, maxLen);
     // Release lock as soon as we're done filling content
     if (((result + _sentLength) >= (_contentLength)) && _holding_lock) {
@@ -1242,7 +1177,7 @@ bool serveLiveLeds(AsyncWebServerRequest* request, uint32_t wsClient)
   }
 #endif
 
-  DynamicBuffer buffer(9 + (9*(1+(used/n))) + 7 + 5 + 6 + 5 + 6 + 5 + 2);  
+  DynamicBuffer buffer(9 + (9*(1+(used/n))) + 7 + 5 + 6 + 5 + 6 + 5 + 2);
   char* buf = buffer.data();      // assign buffer for oappnd() functions
   strncpy_P(buffer.data(), PSTR("{\"leds\":["), buffer.size());
   buf += 9; // sizeof(PSTR()) from last line
@@ -1257,9 +1192,9 @@ bool serveLiveLeds(AsyncWebServerRequest* request, uint32_t wsClient)
     uint8_t g = G(c);
     uint8_t b = B(c);
     uint8_t w = W(c);
-    r = scale8(qadd8(w, r), strip.getBrightness()); //R, add white channel to RGB channels as a simple RGBW -> RGB map
-    g = scale8(qadd8(w, g), strip.getBrightness()); //G
-    b = scale8(qadd8(w, b), strip.getBrightness()); //B
+    r = bri ? qadd8(w, r) : 0; //R, add white channel to RGB channels as a simple RGBW -> RGB map
+    g = bri ? qadd8(w, g) : 0; //G
+    b = bri ? qadd8(w, b) : 0; //B
     buf += sprintf_P(buf, PSTR("\"%06X\","), RGBW32(r,g,b,0));
   }
   buf--;  // remove last comma
@@ -1272,7 +1207,7 @@ bool serveLiveLeds(AsyncWebServerRequest* request, uint32_t wsClient)
 #endif
   (*buf++) = '}';
   (*buf++) = 0;
-  
+
   if (request) {
     request->send(200, FPSTR(CONTENT_TYPE_JSON), toString(std::move(buffer)));
   }
@@ -1280,7 +1215,7 @@ bool serveLiveLeds(AsyncWebServerRequest* request, uint32_t wsClient)
   else {
     wsc->text(toString(std::move(buffer)));
   }
-  #endif  
+  #endif
   return true;
 }
 #endif

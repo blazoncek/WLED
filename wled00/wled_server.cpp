@@ -1,4 +1,5 @@
 #include "wled.h"
+#include <StreamUtils.h>
 
 #ifndef WLED_DISABLE_OTA
   #ifdef ESP8266
@@ -16,6 +17,9 @@
 #ifndef WLED_DISABLE_PXMAGIC
   #include "html_pxmagic.h"
 #endif
+#ifdef WLED_ENABLE_PIXELFORGE
+  #include "html_pxforge.h"
+#endif
 #include "html_cpal.h"
 
 // define flash strings once (saves flash memory)
@@ -26,7 +30,23 @@ static const char s_unlock_cfg [] PROGMEM = "Please unlock settings using PIN co
 static const char s_rebooting  [] PROGMEM = "Rebooting now...";
 static const char s_notimplemented[] PROGMEM = "Not implemented";
 static const char s_accessdenied[]   PROGMEM = "Access Denied";
+static const char s_wsec[]           PROGMEM = "wsec.json";
+static const char h_cache_control[]  PROGMEM = "Cache-Control";
+static const char h_modified_since[] PROGMEM = "If-Modified-Since";
 static const char _common_js[]       PROGMEM = "/common.js";
+static const char v_edit[]           PROGMEM = "edit";
+static const char v_list[]           PROGMEM = "list";
+static const char v_download[]       PROGMEM = "download";
+static const char v_data[]           PROGMEM = "data";
+static const char v_path[]           PROGMEM = "path";
+
+static String messageHead, messageSub;
+static byte optionType;
+
+static AsyncWebHandler *editHandler = nullptr;
+#ifndef ESP8266
+static AsyncWebHandler *sdHandler   = nullptr;
+#endif
 
 //Is this an IP?
 static bool isIp(const String &str) {
@@ -71,9 +91,9 @@ static void setStaticContentCacheHeaders(AsyncWebServerResponse *response, int c
   #ifndef WLED_DEBUG
   // this header name is misleading, "no-cache" will not disable cache,
   // it just revalidates on every load using the "If-None-Match" header with the last ETag value
-  response->addHeader(F("Cache-Control"), F("no-cache"));
+  response->addHeader(FPSTR(h_cache_control), F("no-cache"));
   #else
-  response->addHeader(F("Cache-Control"), F("no-store,max-age=0"));  // prevent caching if debug build
+  response->addHeader(FPSTR(h_cache_control), F("no-store,max-age=0"));  // prevent caching if debug build
   #endif
   char etag[32];
   generateEtag(etag, eTagSuffix);
@@ -176,18 +196,24 @@ static String msgProcessor(const String& var)
   return String();
 }
 
-static void handleUpload(AsyncWebServerRequest *request, const String& filename, size_t index, uint8_t *data, size_t len, bool isFinal) {
+static void handleUpload(fs::FS &_fs, AsyncWebServerRequest *request, const String& filename, size_t index, uint8_t *data, size_t len, bool isFinal) {
   if (!correctPIN) {
     if (isFinal) request->send(401, FPSTR(CONTENT_TYPE_PLAIN), FPSTR(s_unlock_cfg));
     return;
   }
+/*
+  if (filename.indexOf(FPSTR(s_wsec)) >= 0) { // prevent overwrite of passwords
+    request->send(403, FPSTR(CONTENT_TYPE_PLAIN), FPSTR(s_accessdenied));
+    return;
+  }
+*/
   if (!index) {
     String finalname = filename;
     if (finalname.charAt(0) != '/') {
       finalname = '/' + finalname; // prepend slash if missing
     }
 
-    request->_tempFile = WLED_FS.open(finalname, "w");
+    request->_tempFile = _fs.open(finalname, "w");
     DEBUG_PRINTF_P(PSTR("Uploading %s\n"), finalname.c_str());
     if (finalname.equals(FPSTR(getPresetsFileName()))) presetsModifiedTime = toki.second();
   }
@@ -197,32 +223,210 @@ static void handleUpload(AsyncWebServerRequest *request, const String& filename,
   if (isFinal) {
     request->_tempFile.close();
     if (filename.indexOf(F("cfg.json")) >= 0) { // check for filename with or without slash
-      doReboot = true;
       request->send(200, FPSTR(CONTENT_TYPE_PLAIN), F("Configuration restore successful.\nRebooting..."));
+      delay(150); // allow some time for response to be sent
+      doReboot = true;
     } else {
-      if (filename.indexOf(F("palette")) >= 0 && filename.indexOf(F(".json")) >= 0) loadCustomPalettes();
-      request->send(200, FPSTR(CONTENT_TYPE_PLAIN), F("File Uploaded!"));
+      request->send(200, FPSTR(CONTENT_TYPE_PLAIN), String(F("UPLOADED: "))+filename);
+      if (filename.indexOf(F(".json")) > 0) {
+        if (filename.indexOf(F("palette")) >= 0) loadCustomPalettes();
+        if (filename.indexOf(F("ledmap")) >= 0) enumerateLedmaps();
+      }
     }
     cacheInvalidate++;
+    updateFSInfo(); // refresh memory usage info
   }
 }
 
+// File system editor class: supports custom endpoint
+// Copied from AsyncWebServer's SPIFFSEditor class and adapted for WLED
+class FSEditor : public AsyncWebHandler {
+  private:
+    fs::FS _fs;
+    String _endpoint;
+    //String _username;
+    //String _password;
+    //bool _authenticated;
+    //uint32_t _startTime;
+  public:
+    FSEditor(const fs::FS& fs, const String& endpoint/*, const String& username=String(), const String& password=String()*/);
+    virtual bool canHandle(AsyncWebServerRequest *request) override final;
+    virtual void handleRequest(AsyncWebServerRequest *request) override final;
+    virtual void handleUpload(AsyncWebServerRequest *request, const String& filename, size_t index, uint8_t *data, size_t len, bool final) override final;
+    virtual bool isRequestHandlerTrivial() override final {return false;}
+};
+
+// WEB HANDLER IMPLEMENTATION
+FSEditor::FSEditor(const fs::FS& fs, const String& endpoint/*, const String& username, const String& password*/)
+:_fs(fs)
+,_endpoint(endpoint)
+//,_username(username)
+//,_password(password)
+//,_authenticated(false)
+//,_startTime(0)
+{}
+
+bool FSEditor::canHandle(AsyncWebServerRequest *request) {
+  if (request->url().equalsIgnoreCase(_endpoint) && correctPIN) {
+    if (request->method() == HTTP_GET) {
+      if (request->hasParam(FPSTR(v_list)))
+        return true;
+      if (request->hasParam(FPSTR(v_edit))) {
+        if (request->arg(FPSTR(v_edit)).indexOf(FPSTR(s_wsec)) > -1) return false; //make sure wsec.json is not served
+        request->_tempFile = _fs.open(request->arg(FPSTR(v_edit)), "r");
+        if (!request->_tempFile) {
+          return false;
+        }
+        #ifdef ARDUINO_ARCH_ESP32
+        if (request->_tempFile.isDirectory()) {
+          request->_tempFile.close();
+          return false;
+        }
+        #endif
+      }
+      if (request->hasParam(FPSTR(v_download))) {
+        if (request->arg(FPSTR(v_download)).indexOf(FPSTR(s_wsec)) > -1) return false; //make sure wsec.json is not served
+        request->_tempFile = _fs.open(request->arg(FPSTR(v_download)), "r");
+        if (!request->_tempFile) {
+          return false;
+        }
+        #ifdef ARDUINO_ARCH_ESP32
+        if (request->_tempFile.isDirectory()) {
+          request->_tempFile.close();
+          return false;
+        }
+        #endif
+      }
+      request->addInterestingHeader(FPSTR(h_modified_since));
+      return true;
+    }
+    else if (request->method() == HTTP_POST)
+      return true;
+    else if (request->method() == HTTP_DELETE)
+      return true;
+    else if (request->method() == HTTP_PUT)
+      return true;
+
+  }
+  return false;
+}
+
+
+void FSEditor::handleRequest(AsyncWebServerRequest *request) {
+  // we don't do athentication in WLED
+  //if (_username.length() && _password.length() && !request->authenticate(_username.c_str(), _password.c_str()))
+  //  return request->requestAuthentication();
+
+  if (request->method() == HTTP_GET) {
+    if (request->hasParam(FPSTR(v_list))) {
+      String path = request->getParam(FPSTR(v_list))->value();
+      #ifdef ARDUINO_ARCH_ESP32
+      File dir = _fs.open(path);
+      #else
+      Dir dir = _fs.openDir(path);
+      #endif
+      path = String();
+      String output = "[";
+      #ifdef ARDUINO_ARCH_ESP32
+      File entry = dir.openNextFile();
+      while (entry) {
+      #else
+      while (dir.next()) {
+        File entry = dir.openFile("r");
+      #endif
+        String fname = entry.name();
+        if (fname.indexOf(FPSTR(s_wsec)) == -1) {
+          if (output != "[") output += ',';
+          output += F("{\"type\":\"file\",\"name\":\"");
+          if (fname[0] != '/') output += '/';
+          output += fname;
+          output += F("\",\"size\":");
+          output += String(entry.size());
+          output += '}';
+        }
+        #ifdef ARDUINO_ARCH_ESP32
+        entry = dir.openNextFile();
+        #else
+        entry.close();
+        #endif
+      }
+      #ifdef ARDUINO_ARCH_ESP32
+      dir.close();
+      #endif
+      output += ']';
+      request->send(200, FPSTR(CONTENT_TYPE_JSON), output);
+      output = String();
+    } else if (request->hasParam(FPSTR(v_edit)) || request->hasParam(FPSTR(v_download))) {
+      request->send(request->_tempFile, request->_tempFile.name(), String(), request->hasParam(FPSTR(v_download)));
+    } else {
+      const char * buildTime = __DATE__ " " __TIME__ " GMT";
+      if (request->header(FPSTR(h_modified_since)).equals(buildTime)) {
+        request->send(304);
+      } else {
+        AsyncWebServerResponse *response = request->beginResponse_P(200, FPSTR(CONTENT_TYPE_HTML), PAGE_edit, PAGE_edit_length);
+        response->addHeader(FPSTR(s_content_enc), F("gzip"));
+        response->addHeader(F("Last-Modified"), buildTime);
+        request->send(response);
+      }
+    }
+    // no cache invalidation or change in FS
+    return;
+  } else if (request->method() == HTTP_DELETE) {
+    if (request->hasParam(FPSTR(v_path), true)) {
+      _fs.remove(request->getParam(FPSTR(v_path), true)->value());
+      request->send(200, "", String(F("DELETE: "))+request->getParam(FPSTR(v_path), true)->value());
+    } else
+      request->send(404);
+  } else if (request->method() == HTTP_POST) {
+    if (request->hasParam(FPSTR(v_data), true, true) && _fs.exists(request->getParam(FPSTR(v_data), true, true)->value()))
+      request->send(200, "", String(F("UPLOADED: "))+request->getParam(FPSTR(v_data), true, true)->value());
+    else
+      request->send(500);
+  } else if (request->method() == HTTP_PUT) {
+    if (request->hasParam(FPSTR(v_path), true)) {
+      String filename = request->getParam(FPSTR(v_path), true)->value();
+      if (_fs.exists(filename)) {
+        request->send(200);
+      } else {
+        File f = _fs.open(filename, "w");
+        if (f) {
+          f.write((uint8_t)0x00);
+          f.close();
+          request->send(200, "", String(F("CREATE: "))+filename);
+        } else {
+          request->send(500);
+        }
+      }
+    } else
+      request->send(400);
+  }
+  cacheInvalidate++;
+  updateFSInfo(); // refresh memory usage info
+}
+
+void FSEditor::handleUpload(AsyncWebServerRequest *request, const String& filename, size_t index, uint8_t *data, size_t len, bool final) {
+  ::handleUpload(_fs, request, filename, index, data, len, final);
+}
+
+static const char _edit[] PROGMEM = "/edit";
 void createEditHandler(bool enable) {
   if (editHandler != nullptr) server.removeHandler(editHandler);
+  #ifndef ESP8266
+  if (sdHandler != nullptr) { server.removeHandler(sdHandler); sdHandler = nullptr; }
+  #endif
   if (enable) {
     #ifdef WLED_ENABLE_FS_EDITOR
-      #ifdef ARDUINO_ARCH_ESP32
-      editHandler = &server.addHandler(new SPIFFSEditor(WLED_FS));//http_username,http_password));
-      #else
-      editHandler = &server.addHandler(new SPIFFSEditor("","",WLED_FS));//http_username,http_password));
+      editHandler = &server.addHandler(new FSEditor(WLED_FS, FPSTR(_edit)));//http_username,http_password));
+      #ifndef ESP8266
+      if (sdCard && SD.cardType() != CARD_NONE) sdHandler = &server.addHandler(new FSEditor(SD, "/sd"));//http_username,http_password));
       #endif
     #else
-      editHandler = &server.on(F("/edit"), HTTP_GET, [](AsyncWebServerRequest *request){
+      editHandler = &server.on(FPSTR(_edit), HTTP_GET, [](AsyncWebServerRequest *request){
         serveMessage(request, 501, FPSTR(s_notimplemented), F("The FS editor is disabled in this build."), 254);
       });
     #endif
   } else {
-    editHandler = &server.on(F("/edit"), HTTP_ANY, [](AsyncWebServerRequest *request){
+    editHandler = &server.on(FPSTR(_edit), HTTP_ANY, [](AsyncWebServerRequest *request){
       serveMessage(request, 401, FPSTR(s_accessdenied), FPSTR(s_unlock_cfg), 254);
     });
   }
@@ -252,7 +456,7 @@ void initServer()
   DefaultHeaders::Instance().addHeader(F("Access-Control-Allow-Headers"), "*");
 
 #ifdef WLED_ENABLE_WEBSOCKETS
-  #ifndef WLED_DISABLE_2D 
+  #ifndef WLED_DISABLE_2D
   server.on(F("/liveview2D"), HTTP_GET, [](AsyncWebServerRequest *request) {
     handleStaticContent(request, "", 200, FPSTR(CONTENT_TYPE_HTML), PAGE_liveviewws2D, PAGE_liveviewws2D_length);
   });
@@ -331,7 +535,9 @@ void initServer()
       /*
       #ifdef WLED_DEBUG
         DEBUG_PRINTLN(F("Serialized HTTP"));
-        serializeJson(root,Serial);
+        WriteBufferingStream bufferedSerial(Serial, 64);
+        serializeJsonPretty(root, bufferedSerial);
+        bufferedSerial.flush();
         DEBUG_PRINTLN();
       #endif
       */
@@ -376,19 +582,24 @@ void initServer()
     request->send(200, FPSTR(CONTENT_TYPE_PLAIN), (String)getFreeHeapSize());
   });
 
-#ifdef WLED_ENABLE_USERMOD_PAGE
-  server.on("/u", HTTP_GET, [](AsyncWebServerRequest *request) {
-    handleStaticContent(request, "", 200, FPSTR(CONTENT_TYPE_HTML), PAGE_usermod, PAGE_usermod_length);
+  server.on(F("/um.js"), HTTP_GET, [](AsyncWebServerRequest *request) {
+    AsyncResponseStream *response = request->beginResponseStream(FPSTR(CONTENT_TYPE_JAVASCRIPT));
+    response->addHeader(FPSTR(h_cache_control), F("no-store"));
+    response->addHeader(F("Expires"), F("0"));
+    response->print(F("function umInject(s){"));
+    UsermodManager::addUIInjectCode(*response);
+    response->print(F("}"));
+    request->send(response);
   });
-#endif
 
   server.on(F("/teapot"), HTTP_GET, [](AsyncWebServerRequest *request){
     serveMessage(request, 418, F("418. I'm a teapot."), F("(Tangible Embedded Advanced Project Of Twinkling)"), 254);
   });
 
   server.on(F("/upload"), HTTP_POST, [](AsyncWebServerRequest *request) {},
-        [](AsyncWebServerRequest *request, const String& filename, size_t index, uint8_t *data,
-                      size_t len, bool isFinal) {handleUpload(request, filename, index, data, len, isFinal);}
+    [](AsyncWebServerRequest *request, const String& filename, size_t index, uint8_t *data, size_t len, bool isFinal) {
+      handleUpload(reinterpret_cast<fs::FS&>(WLED_FS), request, filename, index, data, len, isFinal);
+    }
   );
 
   createEditHandler(correctPIN);
@@ -416,6 +627,7 @@ void initServer()
       serveMessage(request, 500, F("Update failed!"), F("Please check your file and retry!"), 254);
     } else {
       serveMessage(request, 200, F("Update successful!"), FPSTR(s_rebooting), 131);
+      delay(150);
       doReboot = true;
     }
   },[](AsyncWebServerRequest *request, String filename, size_t index, uint8_t *data, size_t len, bool isFinal){
@@ -443,6 +655,9 @@ void initServer()
     if (!Update.hasError()) Update.write(data, len);
     if (isFinal) {
       if (Update.end(true)) {
+        #ifndef ESP8266
+        if (sdCard) SD.end();
+        #endif
         DEBUG_PRINTLN(F("Update Success"));
       } else {
         DEBUG_PRINTLN(F("Update Failed"));
@@ -491,6 +706,17 @@ void initServer()
     handleStaticContent(request, FPSTR(_pxmagic_htm), 200, FPSTR(CONTENT_TYPE_HTML), PAGE_pxmagic, PAGE_pxmagic_length);
   });
   #endif
+
+  #ifdef WLED_ENABLE_PIXELFORGE
+  static const char _pxforge_htm[] PROGMEM = "/pixelforge.htm";
+  server.on(_pxforge_htm, HTTP_GET, [](AsyncWebServerRequest *request) {
+    handleStaticContent(request, FPSTR(_pxforge_htm), 200, FPSTR(CONTENT_TYPE_HTML), PAGE_pxforge, PAGE_pxforge_length);
+  });
+  static const char _omggif_js[] PROGMEM = "/omggif.js";
+  server.on(_omggif_js, HTTP_GET, [](AsyncWebServerRequest *request) {
+    handleStaticContent(request, FPSTR(_omggif_js), 200, FPSTR(CONTENT_TYPE_HTML), JS_omggif, JS_omggif_length);
+  });
+  #endif
 #endif
 
   static const char _cpal_htm[] PROGMEM = "/cpal.htm";
@@ -516,9 +742,9 @@ void initServer()
       return;
     }
 
-    if(handleSet(request, request->url())) return;
+    if (handleSet(request, request->url())) return;
     #ifndef WLED_DISABLE_ALEXA
-    if(espalexa.handleAlexaApiCall(request)) return;
+    if (espalexa.handleAlexaApiCall(request)) return;
     #endif
     handleStaticContent(request, request->url(), 404, FPSTR(CONTENT_TYPE_HTML), PAGE_404, PAGE_404_length);
   });
@@ -563,9 +789,9 @@ void serveSettingsJS(AsyncWebServerRequest* request)
     request->send_P(401, FPSTR(CONTENT_TYPE_JAVASCRIPT), PSTR("alert('PIN incorrect.');"));
     return;
   }
-  
+
   AsyncResponseStream *response = request->beginResponseStream(FPSTR(CONTENT_TYPE_JAVASCRIPT));
-  response->addHeader(F("Cache-Control"), F("no-store"));
+  response->addHeader(FPSTR(h_cache_control), F("no-store"));
   response->addHeader(F("Expires"), F("0"));
 
   response->print(F("function GetV(){var d=document;"));
@@ -622,6 +848,7 @@ void serveSettings(AsyncWebServerRequest* request, bool post) {
 
     char s[32];
     char s2[45] = "";
+    if (doReboot) strcpy_P(s2, PSTR("Rebooting, please wait ~10 seconds..."));
 
     switch (subPage) {
       case SUBPAGE_WIFI   : strcpy_P(s, PSTR("WiFi")); strcpy_P(s2, PSTR("Please connect to the new IP (if changed)")); break;
@@ -629,7 +856,7 @@ void serveSettings(AsyncWebServerRequest* request, bool post) {
       case SUBPAGE_UI     : strcpy_P(s, PSTR("UI")); break;
       case SUBPAGE_SYNC   : strcpy_P(s, PSTR("Sync")); break;
       case SUBPAGE_TIME   : strcpy_P(s, PSTR("Time")); break;
-      case SUBPAGE_SEC    : strcpy_P(s, PSTR("Security")); if (doReboot) strcpy_P(s2, PSTR("Rebooting, please wait ~10 seconds...")); break;
+      case SUBPAGE_SEC    : strcpy_P(s, PSTR("Security")); break;
 #ifdef WLED_ENABLE_DMX
       case SUBPAGE_DMX    : strcpy_P(s, PSTR("DMX")); break;
 #endif
@@ -646,8 +873,7 @@ void serveSettings(AsyncWebServerRequest* request, bool post) {
       subPage = originalSubPage; // on correct PIN load settings page the user intended
     } else {
       if (!s2[0]) strcpy_P(s2, s_redirecting);
-
-      bool redirectAfter9s = (subPage == SUBPAGE_WIFI || ((subPage == SUBPAGE_SEC || subPage == SUBPAGE_UM) && doReboot));
+      bool redirectAfter9s = (subPage == SUBPAGE_WIFI || doReboot);
       serveMessage(request, (correctPIN ? 200 : 401), s, s2, redirectAfter9s ? 129 : (correctPIN ? 1 : 3));
       return;
     }

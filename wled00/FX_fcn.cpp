@@ -10,16 +10,19 @@
   Modified heavily for WLED
 */
 #include "wled.h"
+#include <forward_list>
+#include <StreamUtils.h>
 
 /*
   Custom per-LED mapping has moved!
   Create a file "ledmap.json" using the edit page. See: https://kno.wled.ge/advanced/mapping/
 */
 
-#if MAX_NUM_SEGMENTS < WLED_MAX_BUSSES
-  #error "Max segments must be at least max number of busses!"
-#endif
+static_assert(MAX_NUM_SEGMENTS >= WLED_MAX_BUSSES, "Max segments must be at least max number of busses!");
 
+#ifdef WLED_DEBUG_FX
+  #warning Effect debugging enabled. Performance may suffer.
+#endif
 
 ///////////////////////////////////////////////////////////////////////////////
 // Segment class implementation
@@ -37,15 +40,64 @@ CRGBPalette16 Segment::_newRandomPalette  = generateRandomPalette();  // was CRG
 uint16_t      Segment::_lastPaletteChange = 0; // in seconds; perhaps it should be per segment
 uint16_t      Segment::_nextPaletteBlend  = 0; // in millis
 
-bool     Segment::_modeBlend = false;
 uint16_t Segment::_clipStart = 0;
 uint16_t Segment::_clipStop = 0;
 uint8_t  Segment::_clipStartY = 0;
 uint8_t  Segment::_clipStopY = 1;
 
+Segment::Segment(uint16_t sStart, uint16_t sStop, uint16_t sStartY, uint16_t sStopY)
+: pixels(nullptr)
+, _t(nullptr)
+, data(nullptr)
+, name(nullptr)
+, next_time(0)
+, step(0)
+, call(0)
+, aux0(0)
+, aux1(0)
+, colors{BLACK,BLACK,BLACK}
+, start(sStart)
+, stop(sStop > sStart ? sStop : sStart+1) // minimum length is 1
+, startY(sStartY)
+, stopY(sStopY > sStartY ? sStopY : sStartY+1) // minimum height is 1
+, offset(0)
+, options(SELECTED | SEGMENT_ON | ZOOM_WRAP | ZOOM_MIRROR) // default: selected, on, zoom wrap & mirror
+, grouping(1)
+, spacing(0)
+, opacity(255)
+, cct(127)
+, mode(DEFAULT_MODE)
+, palette(0)
+, speed(DEFAULT_SPEED)
+, intensity(DEFAULT_INTENSITY)
+, custom1(DEFAULT_C1)
+, custom2(DEFAULT_C2)
+, custom3(DEFAULT_C3)
+, check1(false)
+, check2(false)
+, check3(false)
+, blendMode(0)    // top blend mode
+, zoomAmount(8)   // no zoom
+, rotateSpeed(8)  // no rotation
+, _dataLen(0)
+, _default_palette(6) // PartyColors
+, _capabilities(0)
+, _rotatedAngle(0)
+{
+  DEBUGFX_PRINTF_P(PSTR("-- Creating segment: %p [%d,%d:%d,%d]\n"), this, (int)start, (int)stop, (int)startY, (int)stopY);
+  reallocatePixelBuffer();
+  if (!pixels) {
+    DEBUGFX_PRINTF_P(PSTR("!!! Not enough RAM for pixel buffer !!! (%u)\n"), length() * sizeof(CRGBA));
+    extern byte errorFlag;
+    errorFlag = ERR_NORAM_PX;
+    //stop = 0; // mark segment as inactive/invalid
+  }
+  refreshLightCapabilities();
+}
+
 // copy constructor
 Segment::Segment(const Segment &orig) {
-  //DEBUGFX_PRINTF_P(PSTR("-- Copy segment constructor: %p -> %p\n"), &orig, this);
+  DEBUGFX_PRINTF_P(PSTR("-- Copy segment constructor: %p -> %p\n"), &orig, this);
   memcpy((void*)this, (void*)&orig, sizeof(Segment));
   _t   = nullptr; // copied segment cannot be in transition
   name = nullptr;
@@ -54,8 +106,7 @@ Segment::Segment(const Segment &orig) {
   pixels = nullptr;
   if (!stop) return;  // nothing to do if segment is inactive/invalid
   if (orig.pixels) {
-    // allocate pixel buffer: prefer IRAM/PSRAM
-    pixels = static_cast<CRGBA*>(allocate_buffer(orig.length() * sizeof(CRGBA), BFRALLOC_PREFER_PSRAM | BFRALLOC_NOBYTEACCESS));
+    reallocatePixelBuffer();
     if (pixels) {
       memcpy(pixels, orig.pixels, sizeof(CRGBA) * orig.length());
       if (orig.name) { name = static_cast<char*>(d_malloc(strlen(orig.name)+1)); if (name) strcpy(name, orig.name); }
@@ -63,14 +114,14 @@ Segment::Segment(const Segment &orig) {
     } else {
       DEBUGFX_PRINTLN(F("!!! Not enough RAM for pixel buffer !!!"));
       errorFlag = ERR_NORAM_PX;
-      stop = 0; // mark segment as inactive/invalid
+      //stop = 0; // mark segment as inactive/invalid
     }
-  } else stop = 0; // mark segment as inactive/invalid
+  } //else stop = 0; // mark segment as inactive/invalid
 }
 
 // move constructor
 Segment::Segment(Segment &&orig) noexcept {
-  //DEBUGFX_PRINTF_P(PSTR("-- Move segment constructor: %p -> %p\n"), &orig, this);
+  DEBUGFX_PRINTF_P(PSTR("-- Move segment constructor: %p -> %p\n"), &orig, this);
   memcpy((void*)this, (void*)&orig, sizeof(Segment));
   orig._t   = nullptr; // old segment cannot be in transition any more
   orig.name = nullptr;
@@ -81,24 +132,15 @@ Segment::Segment(Segment &&orig) noexcept {
 
 // copy assignment
 Segment& Segment::operator= (const Segment &orig) {
-  //DEBUGFX_PRINTF_P(PSTR("-- Copying segment: %p -> %p\n"), &orig, this);
+  DEBUGFX_PRINTF_P(PSTR("-- Copying segment: %p -> %p\n"), &orig, this);
   if (this != &orig) {
-    // clean destination
-    if (name) { d_free(name); name = nullptr; }
-    if (_t) stopTransition(); // also erases _t
-    deallocateData();
-    p_free(pixels);
+    cleanup();  // also erases pointers to allocated data
     // copy source
     memcpy((void*)this, (void*)&orig, sizeof(Segment));
-    // erase pointers to allocated data
-    data = nullptr;
-    _dataLen = 0;
-    pixels = nullptr;
     if (!stop) return *this;  // nothing to do if segment is inactive/invalid
     // copy source data
     if (orig.pixels) {
-      // allocate pixel buffer: prefer IRAM/PSRAM
-      pixels = static_cast<CRGBA*>(allocate_buffer(orig.length() * sizeof(CRGBA), BFRALLOC_PREFER_PSRAM | BFRALLOC_NOBYTEACCESS));
+      reallocatePixelBuffer();
       if (pixels) {
         memcpy(pixels, orig.pixels, sizeof(CRGBA) * orig.length());
         if (orig.name) { name = static_cast<char*>(d_malloc(strlen(orig.name)+1)); if (name) strcpy(name, orig.name); }
@@ -106,21 +148,18 @@ Segment& Segment::operator= (const Segment &orig) {
       } else {
         DEBUGFX_PRINTLN(F("!!! Not enough RAM for pixel buffer !!!"));
         errorFlag = ERR_NORAM_PX;
-        stop = 0; // mark segment as inactive/invalid
+        //stop = 0; // mark segment as inactive/invalid
       }
-    } else stop = 0; // mark segment as inactive/invalid
+    } //else stop = 0; // mark segment as inactive/invalid
   }
   return *this;
 }
 
 // move assignment
 Segment& Segment::operator= (Segment &&orig) noexcept {
-  //DEBUGFX_PRINTF_P(PSTR("-- Moving segment: %p -> %p\n"), &orig, this);
+  DEBUGFX_PRINTF_P(PSTR("-- Moving segment: %p -> %p\n"), &orig, this);
   if (this != &orig) {
-    if (name) { d_free(name); name = nullptr; } // free old name
-    if (_t) stopTransition(); // also erases _t
-    deallocateData(); // free old runtime data
-    p_free(pixels);   // free old pixel buffer
+    cleanup();
     // move source data
     memcpy((void*)this, (void*)&orig, sizeof(Segment));
     orig.name = nullptr;
@@ -132,6 +171,47 @@ Segment& Segment::operator= (Segment &&orig) noexcept {
   return *this;
 }
 
+void Segment::apply(const Segment::Parameters &p) {
+  DEBUGFX_PRINTF_P(PSTR("-- Parameters: [%d,%d]:[%d,%d] p:%d,%d,%d c:[%08x,%08x,%08x] D:%x\n"),
+    (int)p.start, (int)p.stop, (int)p.startY, (int)p.stopY, (int)p.mode, (int)p.palette, (int)p.opacity, (int)p.colors[0].color32, (int)p.colors[1].color32, (int)p.colors[2].color32, p.differsFrom(*this)
+  );
+  // this may stop transition
+  setGeometry(p.start, p.stop, p.grouping, p.spacing, p.offset, p.startY, p.stopY, p.map1D2D);
+  if (stop == 0) return; // segment has become inactive, stop processing
+  refreshLightCapabilities(); // fix for #3403
+  if (getLightCapabilities() & (SEG_CAPABILITY_RGB | SEG_CAPABILITY_W)) {
+    // these start or update transition
+    setMode(p.mode, p.modeDefaults);
+    setPalette(getLightCapabilities() & SEG_CAPABILITY_RGB ? p.palette : 0); // only apply palette to RGB segment
+    setOpacity(p.opacity);
+    setCCT(p.cct);
+    for (size_t i = 0; i < NUM_COLORS; i++) setColor(i, p.colors[i].color32); // correctly sets W/alpha
+  } else {
+    // On/Off segments can't have colors, palettes, cct, opacity or transitions
+    mode = p.mode;
+    palette = 0;
+    opacity = p.opacity ? 255 : 0;
+    cct = 127;
+    colors[0].color32 = ULTRAWHITE;
+    colors[1].color32 = BLACK;
+    colors[2].color32 = BLACK;
+  }
+  if (on != p.on) setOption(SEG_OPTION_ON, p.on);
+  // these do not start transition
+  options = (options & 0b1100000000100101U) | (p.options & ~0b1100000000100101U); // ignore "selected", "set", "on" and "reset" options ("on" set above)
+  speed = p.speed;
+  intensity = p.intensity;
+  custom1 = p.custom1;
+  custom2 = p.custom2;
+  custom3 = p.custom3;
+  check1 = p.check1;
+  check2 = p.check2;
+  check3 = p.check3;
+  blendMode = p.blendMode;
+  zoomAmount = p.zoomAmount;
+  rotateSpeed = p.rotateSpeed;
+}
+
 // allocates effect data buffer on heap and initialises (erases) it
 bool Segment::allocateData(size_t len) {
   if (len == 0) return false;    // nothing to do
@@ -140,18 +220,19 @@ bool Segment::allocateData(size_t len) {
     return true;
   }
   //DEBUGFX_PRINTF_P(PSTR("--   Allocating data (%d): %p\n"), len, this);
+  // limit to MAX_SEGMENT_DATA if there is no PSRAM, otherwise prefer functionality over speed
+  #ifndef BOARD_HAS_PSRAM
   if (Segment::getUsedSegmentData() + len - _dataLen > MAX_SEGMENT_DATA) {
     // not enough memory
-    DEBUGFX_PRINTF_P(PSTR("!!! FX data overallocation attempt: %d/%d !!!\n"), len, Segment::getUsedSegmentData());
+    DEBUGFX_PRINTF_P(PSTR("FX data limit reached: %d/%d !!!\n"), len, Segment::getUsedSegmentData());
     errorFlag = ERR_NORAM;
     return false;
   }
+  #endif
   Segment::addUsedSegmentData(-_dataLen); // subtract original buffer size (is 0 if no buffer was allocated)
-  d_free(data); // free data and try to allocate again (segment buffer may be blocking contiguous heap)
+  d_free(data); // free data and try to allocate again (segment buffer may be blocking continuous heap)
   // prefer DRAM over PSRAM on ESP32 since it is faster
-  //data = static_cast<byte*>(d_calloc(len));
-  // these two are effectively the same
-  data = static_cast<byte*>(allocate_buffer(len, BFRALLOC_PREFER_PSRAM | BFRALLOC_CLEAR));
+  data = static_cast<byte*>(d_calloc(len, sizeof(data[0])));
   if (data) {
     Segment::addUsedSegmentData(len);
     _dataLen = len;
@@ -166,12 +247,10 @@ bool Segment::allocateData(size_t len) {
 
 void Segment::deallocateData() {
   if (!data) { _dataLen = 0; return; }
-  if ((Segment::getUsedSegmentData() > 0) && (_dataLen > 0)) { // check that we don't have a dangling / inconsistent data pointer
-    //DEBUGFX_PRINTF_P(PSTR("---  Released data (%p): %d/%d -> %p\n"), this, _dataLen, Segment::getUsedSegmentData(), data);
+  //if ((Segment::getUsedSegmentData() > 0) && (_dataLen > 0)) { // check that we don't have a dangling / inconsistent data pointer
+    DEBUGFX_PRINTF_P(PSTR("-- Released FX data (%p): %d/%d -> %p\n"), this, _dataLen, Segment::getUsedSegmentData(), data);
     d_free(data);
-  } else {
-    DEBUGFX_PRINTF_P(PSTR("---- Released data (%p): inconsistent UsedSegmentData (%d/%d), cowardly refusing to free nothing.\n"), this, _dataLen, Segment::getUsedSegmentData());
-  }
+  //}
   data = nullptr;
   Segment::addUsedSegmentData(_dataLen <= Segment::getUsedSegmentData() ? -_dataLen : -Segment::getUsedSegmentData());
   _dataLen = 0;
@@ -185,10 +264,13 @@ void Segment::deallocateData() {
   * may free that data buffer.
   */
 void Segment::resetIfRequired() {
-  if (!reset || !isActive()) return;
-  //DEBUGFX_PRINTF_P(PSTR("-- Segment reset: %p\n"), this);
-  if (data && _dataLen > 0) memset(data, 0, _dataLen);  // prevent heap fragmentation (just erase buffer instead of deallocateData())
+  if (!(reset && isActive())) return;
+  DEBUGFX_PRINTF_P(PSTR("-- Segment reset: %p\n"), this);
+  #ifdef WLED_ENABLE_GIF
+  if (mode == FX_MODE_IMAGE) endImagePlayback(this);
+  #endif
   if (_dataLen > FAIR_DATA_PER_SEG) deallocateData();   // do not keep large allocations
+  else if (data && _dataLen > 0) memset(data, 0, _dataLen);  // prevent heap fragmentation (just erase buffer instead of deallocateData())
   if (pixels) for (size_t i = 0; i < length(); i++) pixels[i] = hasWhite() ? BLACK : CRGBA(BLACK); // clear pixel buffer
   next_time = 0; step = 0; call = 0; aux0 = 0; aux1 = 0;
   reset = false;
@@ -204,7 +286,7 @@ CRGBPalette16 &Segment::loadPalette(CRGBPalette16 &targetPalette, uint8_t pal) {
   //default palette. Differs depending on effect
   if (pal == 0) pal = _default_palette; // _default_palette is set in setMode()
   switch (pal) {
-    case 0: //default palette. Exceptions for specific effects above
+    case 0: //default palette. Invalid entry, kept for "just in case".
       targetPalette = PartyColors_p;
       break;
     case 1: //randomly generated palette
@@ -256,29 +338,67 @@ void Segment::startTransition(uint16_t dur, bool segmentCopy) {
     if (isInTransition()) _t->_dur = 0;
     return;
   }
+  if (pixels == nullptr) segmentCopy = false;
 
-  // check if we ahve enough memory to store old segment if requested
-  unsigned freeMem = getFreeHeapSize() - MIN_HEAP_SIZE;
+  // check if we have enough memory to store old segment if requested
+  unsigned freeMem = getFreeHeapSize() - 3*MIN_HEAP_SIZE/4; // allow slight memory overallocation since transitions are temporary
   unsigned segMem = sizeof(uint32_t)*length() + _dataLen + sizeof(Segment) + sizeof(Transition); // pixel buffer + data buffer + segment + transition
   if (segmentCopy && freeMem < segMem) {
     DEBUGFX_PRINTLN(F("!!! Not enough RAM to store old segment for transition !!!"));
-    errorFlag = ERR_NORAM_PX;
+    errorFlag = ERR_TRANSITION;
     segmentCopy = false; // try to continue without segment copy
   }
 
+  DEBUGFX_PRINTF_P(PSTR("-- Starting transition: %ums w/%s segment copy\n"), (unsigned)dur, (segmentCopy ? "" : "o"));
+
+  // When any of segment's parameters change in deserializeSegment() (i.e. seg.setSxxxx())
+  // startTransition() is called. This means that multiple startTransition() calls are made
+  // as the JSON (or HTTP) API is processed. First call will either make a copy of segment or store original values
+  // for colors, palettes & brightness. Subsequent calls should only modify these values if transition
+  // has already progressed beyond 0 (or 1 frame to be exact)
+  // _t->_progress is updated in WS2812FX::service() using handleTransition() call and changing _t->_start has no effect
   if (isInTransition()) {
     if (segmentCopy && !_t->_oldSegment) {
       // already in transition but segment copy requested and not yet created
       _t->_oldSegment = new(std::nothrow) Segment(*this); // store/copy current segment settings
-      _t->_start = millis();                              // restart countdown
-      _t->_dur   = dur;
-      _t->_prevPaletteBlends = 0;                         // reset previous palette blends
       if (_t->_oldSegment) {
+        if (!_t->_oldSegment->isActive()) {               // even though segment's copy may be created it may lack pixel buffer
+          stopTransition();                               // in such case it will be marked inactive so stop transition entirely
+          return;
+        }
+        _t->_start = millis();                            // restart countdown
+        _t->_dur = dur;
+        _t->_prevPaletteBlends = 0;                       // reset previous palette blends
+        _t->_oldSegment->opacity = _t->_bri;              // restore original opacity
+        _t->_oldSegment->cct     = _t->_cct;              // restore original CCT
         _t->_oldSegment->palette = _t->_palette;          // restore original palette and colors (from start of transition)
         for (unsigned i = 0; i < NUM_COLORS; i++) _t->_oldSegment->colors[i] = _t->_colors[i];
         DEBUGFX_PRINTF_P(PSTR("-- Updated transition with segment copy: S=%p T(%p) O[%p] OP[%p]\n"), this, _t, _t->_oldSegment, _t->_oldSegment->pixels);
-        if (!_t->_oldSegment->isActive()) stopTransition();
+      } else {
+        DEBUGFX_PRINTLN(F("-- Error allocating memory for segment copy."));
+        errorFlag = ERR_NORAM;
       }
+    }
+    if (_t->_progress > 0) {
+      // If we are already in transition we need to copy current intermediate color into old color
+      // so that changing it will not produce abrup change. We will also do similar for brightness and CCT.
+      // However, palette change progress is recorded in _palT (see beginDraw()) so we just reset blend count.
+      // We also need to restart transition (for all transitions!)
+      _t->_start = millis();                              // restart countdown
+      _t->_dur   = dur;                                   // update duration
+      _t->_prevPaletteBlends = 0;                         // reset previous palette blends
+      if (_t->_oldSegment) {
+        for (unsigned i = 0; i < NUM_COLORS; i++) _t->_oldSegment->colors[i].nblend(colors[i], _t->_progress);
+        _t->_oldSegment->palette = _t->_palette;          // update palette and colors (from middle of transition)
+        _t->_oldSegment->opacity = currentBri();          // update opacity (from middle of transition)
+        _t->_oldSegment->cct     = currentCCT();          // update CCT (from middle of transition)
+      } else {
+        for (unsigned i = 0; i < NUM_COLORS; i++) _t->_colors[i].nblend(colors[i], _t->_progress);
+        _t->_palette = palette;                           // update palette and colors (from middle of transition)
+        _t->_bri   = currentBri();                        // update opacity (from middle of transition)
+        _t->_cct   = currentCCT();                        // update CCT (from middle of transition)
+      }
+      DEBUGFX_PRINTF_P(PSTR("-- Updated transition: S=%p T(%p) O[%p]\n"), this, _t, _t->_oldSegment);
     }
     return;
   }
@@ -289,9 +409,7 @@ void Segment::startTransition(uint16_t dur, bool segmentCopy) {
     _t->_bri = on ? opacity : 0;
     _t->_cct = cct;
     _t->_palette = palette;
-    #ifndef WLED_SAVE_RAM
     loadPalette(_t->_palT, palette);
-    #endif
     for (int i=0; i<NUM_COLORS; i++) _t->_colors[i] = colors[i];
     if (segmentCopy) _t->_oldSegment = new(std::nothrow) Segment(*this); // store/copy current segment settings
     if (_t->_oldSegment) {
@@ -299,46 +417,46 @@ void Segment::startTransition(uint16_t dur, bool segmentCopy) {
       if (!_t->_oldSegment->isActive()) stopTransition();
     } else {
       DEBUGFX_PRINTF_P(PSTR("-- Started transition without old segment: S=%p T(%p)\n"), this, _t);
+      if (segmentCopy) errorFlag = ERR_NORAM;
     }
-  };
-}
-
-void Segment::stopTransition() {
-  DEBUGFX_PRINTF_P(PSTR("-- Stopping transition: S=%p T(%p) O[%p]\n"), this, _t, _t->_oldSegment);
-  delete _t;
-  _t = nullptr;
-}
-
-// sets transition progress variable (0-65535) based on time passed since transition start
-void Segment::updateTransitionProgress() const {
-  if (isInTransition()) {
-    _t->_progress = 0xFFFF;
-    unsigned diff = millis() - _t->_start;
-    if (_t->_dur > 0 && diff < _t->_dur) _t->_progress = diff * 0xFFFFU / _t->_dur;
+  } else {
+    DEBUGFX_PRINTLN(F("-- Error allocating memory for transition."));
+    errorFlag = ERR_NORAM;
   }
 }
 
+void Segment::stopTransition() {
+  if (!isInTransition()) return;
+  DEBUGFX_PRINTF_P(PSTR("-- Stopping transition: S=%p T(%p) O[%p]\n"), this, _t, _t->_oldSegment);
+  delete _t;  // will also call destructor for _oldSegment and free its memory
+  _t = nullptr;
+}
+
 // will return segment's CCT during a transition
-// isPreviousMode() is actually not implemented for CCT in strip.service() as WLED does not support per-pixel CCT
+// if the transition is not FADE return current CCT
 uint8_t Segment::currentCCT() const {
   unsigned prog = progress();
-  if (prog < 0xFFFFU) {
-    if (blendingStyle == BLEND_STYLE_FADE) return (cct * prog + (_t->_cct * (0xFFFFU - prog))) / 0xFFFFU;
-    //else                                   return Segment::isPreviousMode() ? _t->_cct : cct;
+  if (transitionStyle == TRANSITION_FADE && prog < 0xFFFFU) {
+    return (cct * prog + (_t->_cct * (0xFFFFU - prog))) / 0xFFFFU;
   }
   return cct;
 }
 
-// will return segment's opacity during a transition (blending it with old in case of FADE transition)
+// will return segment's opacity during a transition
+// if the transition is not FADE return current opacity
 uint8_t Segment::currentBri() const {
   unsigned prog = progress();
   unsigned curBri = on ? opacity : 0;
-  if (prog < 0xFFFFU) {
-    // this will blend opacity in new mode if style is FADE (single effect call)
-    if (blendingStyle == BLEND_STYLE_FADE) curBri = (prog * curBri + _t->_bri * (0xFFFFU - prog)) / 0xFFFFU;
-    else                                   curBri = Segment::isPreviousMode() ? _t->_bri : curBri;
+  if (transitionStyle == TRANSITION_FADE && prog < 0xFFFFU) {
+    curBri = (prog * curBri + _t->_bri * (0xFFFFU - prog)) / 0xFFFFU;
   }
   return curBri;
+}
+
+bool Segment::needsUpdate(unsigned long time) const {
+  if (time > next_time) return true;
+  if (isInTransition() && _t->_oldSegment && time > _t->_oldSegment->next_time) return true;
+  return false;
 }
 
 // pre-calculate drawing parameters for faster access (based on the idea from @softhack007 from MM fork)
@@ -351,23 +469,15 @@ void Segment::beginDraw(uint16_t prog) {
   for (unsigned i = 0; i < NUM_COLORS; i++) _currentColors[i] = colors[i];
   // load palette into _currentPalette
   loadPalette(Segment::_currentPalette, palette);
-  if (isInTransition() && prog < 0xFFFFU && blendingStyle == BLEND_STYLE_FADE) {
+  if (isInTransition() && prog < 0xFFFFU && transitionStyle == TRANSITION_FADE) {
     // blend colors
     for (unsigned i = 0; i < NUM_COLORS; i++) _currentColors[i] = _t->_colors[i].blend(colors[i], prog);
     // blend palettes
     // there are about 255 blend passes of 48 "blends" to completely blend two palettes (in _dur time)
     // minimum blend time is 100ms maximum is 65535ms
-    #ifndef WLED_SAVE_RAM
     unsigned noOfBlends = ((255U * prog) / 0xFFFFU) - _t->_prevPaletteBlends;
     for (unsigned i = 0; i < noOfBlends; i++, _t->_prevPaletteBlends++) nblendPaletteTowardPalette(_t->_palT, Segment::_currentPalette, 48);
     Segment::_currentPalette = _t->_palT; // copy transitioning/temporary palette
-    #else
-    unsigned noOfBlends = ((255U * prog) / 0xFFFFU);
-    CRGBPalette16 tmpPalette;
-    loadPalette(tmpPalette, _t->_palette);
-    for (unsigned i = 0; i < noOfBlends; i++) nblendPaletteTowardPalette(tmpPalette, Segment::_currentPalette, 48);
-    Segment::_currentPalette = tmpPalette; // copy transitioning/temporary palette
-    #endif
   }
 }
 
@@ -399,74 +509,105 @@ void Segment::handleRandomPalette() {
 // strip must be suspended (strip.suspend()) before calling this function
 // this function may call fill() to clear pixels if spacing or mapping changed (which requires setting _vWidth, _vHeight, _vLength or beginDraw())
 void Segment::setGeometry(uint16_t i1, uint16_t i2, uint8_t grp, uint8_t spc, uint16_t ofs, uint16_t i1Y, uint16_t i2Y, uint8_t m12) {
-  // return if neither bounds nor grouping have changed
-  bool boundsUnchanged = (start == i1 && stop == i2);
-  #ifndef WLED_DISABLE_2D
-  boundsUnchanged &= (startY == i1Y && stopY == i2Y); // 2D
-  #endif
-  boundsUnchanged &= (grouping == grp && spacing == spc); // changing grouping and/or spacing changes virtual segment length (painting dimensions)
-
-  if (stop && (spc > 0 || m12 != map1D2D)) clear();
-  if (grp) { // prevent assignment of 0
-    grouping = grp;
-    spacing = spc;
-  } else {
-    grouping = 1;
-    spacing = 0;
+  // constrain start/stop indexes, grouping, spacing and mapping
+  const unsigned matrixSize = Segment::maxWidth*Segment::maxHeight; // in pixel count; equal to strip.getLengthTotal() for 1D set-up
+  // i1 must be less than matrix width - 1 (1D/2D) or larger than matrix pixel count but smaller than total pixel count(2D)
+  if (i1 >= matrixSize) {
+    i1 = MIN(i1, strip.getLengthTotal() - 1); // limit trailing strip
+    i1Y = 0;                                  // this is 1D segment; force it
+    i2Y = 1;                                  // this is 1D segment; force it
+  } else if (i1 >= Segment::maxWidth) {
+    i1 = Segment::maxWidth - 1;               // set to last column
+    //i1 = start;                               // revert/ignore change (<0.15.3 behaviour)
   }
-  if (ofs < UINT16_MAX) offset = ofs;
-  map1D2D  = constrain(m12, 0, 7);
+  // i2 must be smaller than total pixel count or smaller than martix width
+  if (i2 > matrixSize && i1 >= matrixSize) {
+    i2 = MIN(i2, strip.getLengthTotal());     // limit trailing strip
+  } else if (i2 > Segment::maxWidth) {
+    i2 = Segment::maxWidth;                   // limit to matrix width
+  }
+  #ifndef WLED_DISABLE_2D
+  // for 2D constrain startY/stopY
+  if (Segment::maxHeight > 1) { // 2D
+    if (i1Y >= Segment::maxHeight) {
+      i1Y = Segment::maxHeight - 1;
+      //i1Y = startY;                           // revert/ignore change (<0.15.3 behaviour)
+    }
+    i2Y = constrain(i2Y, 1, Segment::maxHeight);
+  } else
+  #endif
+  {
+    i1Y = 0;
+    i2Y = 1;
+    int width = i2 - i1;
+    if (ofs < UINT16_MAX && width <= (int)ofs) {
+      ofs = width - 1;  // same behaviour as in deserializeSegment()
+    }
+  }
+  // fix invalid grouping (and reset spacing)
+  if (grp == 0) {
+    grp = 1;
+    spc = 0;
+  }
+  m12 = constrain(m12, 0, M12_maxMapping);
+
+  // return if neither bounds, grouping or mapping have changed
+  // changing grouping and/or spacing and/or mapping changes virtual segment length (painting dimensions)
+  const bool boundsUnchanged = (start == i1 && stop == i2) &&
+  #ifndef WLED_DISABLE_2D
+    (startY == i1Y && stopY == i2Y) && // 2D
+  #endif
+    (grouping == grp && spacing == spc && m12 == map1D2D && ofs == offset);
 
   DEBUGFX_PRINTF_P(PSTR("Geometry: (%d,%d -> %d,%d) [%d,%d] ofs:%d m:%d\n"), (int)i1, (int)i2, (int)i1Y, (int)i2Y, (int)grp, (int)spc, (int)ofs, (int)m12);
   if (boundsUnchanged) return;
 
-  unsigned oldLength = length();
+  DEBUGFX_PRINTF_P(PSTR("Geometry: (%d,%d -> %d,%d) [%d,%d] ofs:%d m:%d\n"), (int)i1, (int)i2, (int)i1Y, (int)i2Y, (int)grp, (int)spc, (int)ofs, (int)m12);
 
   markForReset();
-  if (_t) stopTransition(); // we can't use transition if segment dimensions changed
+  stopTransition(); // we can't use transition if segment dimensions changed (see WS2812FX::blendSegment())
   stateChanged = true;      // send UDP/WS broadcast
 
-  // apply change immediately
-  if (i2 <= i1) { //disable segment
-    deallocateData();
-    p_free(pixels);
-    pixels = nullptr;
-    stop = 0;
-    return;
-  }
-  if (i1 < Segment::maxWidth || (i1 >= Segment::maxWidth*Segment::maxHeight && i1 < strip.getLengthTotal())) start = i1; // Segment::maxWidth equals strip.getLengthTotal() for 1D
-  stop = i2 > Segment::maxWidth*Segment::maxHeight ? MIN(i2,strip.getLengthTotal()) : constrain(i2, 1, Segment::maxWidth);
-  startY = 0;
-  stopY  = 1;
-  #ifndef WLED_DISABLE_2D
-  if (Segment::maxHeight>1) { // 2D
-    if (i1Y < Segment::maxHeight) startY = i1Y;
-    stopY = constrain(i2Y, 1, Segment::maxHeight);
-  }
-  #endif
   // safety check
-  if (start >= stop || startY >= stopY) {
+  if (i2 <= i1 || i2Y <= i1Y) { // disable segment if stop is smaller or equal to start
     deallocateData();
-    p_free(pixels);
+    d_free(pixels);
     pixels = nullptr;
     stop = 0;
+    // reset grouping, spacing and offset on deactivation
+    grouping = 1;
+    spacing = 0;
+    offset = 0;
     return;
   }
+
+  if (spc > 0 || m12 != map1D2D) clear(); // clear entire segment if spacing or mapping changed
+
+  unsigned oldLength = length();
+  // apply change
+  map1D2D = m12;
+  grouping = grp;
+  spacing = spc;
+  start = i1;
+  stop = i2;
+  startY = i1Y;
+  stopY = i2Y;
+  if (ofs < UINT16_MAX) offset = ofs;
+
   // allocate FX render buffer only if increased in size (prevent fragmentation)
   if (length() > oldLength) {
     // allocate render buffer (always entire segment), prefer IRAM/PSRAM. Note: impact on FPS with PSRAM buffer is low (<2% with QSPI PSRAM) on S2/S3
-    p_free(pixels);
-    pixels = static_cast<CRGBA*>(allocate_buffer(length() * sizeof(CRGBA), BFRALLOC_PREFER_PSRAM | BFRALLOC_NOBYTEACCESS | BFRALLOC_CLEAR));
+    reallocatePixelBuffer();
     if (!pixels) {
       DEBUGFX_PRINTLN(F("!!! Not enough RAM for pixel buffer !!!"));
-      deallocateData();
+      //deallocateData();
       errorFlag = ERR_NORAM_PX;
-      stop = 0;
+      //stop = 0;
+      // no reset
       return;
     }
 
   }
-  refreshLightCapabilities(); // fix for #3403
 }
 
 
@@ -482,8 +623,8 @@ Segment &Segment::setColor(uint8_t slot, CRGBA c) {
     if (slot == 0 && c == BLACK) return *this; // on/off segment cannot have primary color black
     if (slot == 1 && c != BLACK) return *this; // on/off segment cannot have secondary color non black
   }
-  //DEBUGFX_PRINTF_P(PSTR("- Starting color transition: %d [0x%X]\n"), slot, c);
-  startTransition(strip.getTransition(), blendingStyle != BLEND_STYLE_FADE); // start transition prior to change
+  DEBUGFX_PRINTF_P(PSTR("- Starting color transition: %d [0x%06X]\n"), slot, c.color32);
+  startTransition(strip.getTransition(), transitionStyle != TRANSITION_FADE); // start transition prior to change
   colors[slot] = c;
   stateChanged = true; // send UDP/WS broadcast
   return *this;
@@ -496,7 +637,7 @@ Segment &Segment::setCCT(uint16_t k) {
     k = (k - 1900) >> 5;
   }
   if (cct != k) {
-    //DEBUGFX_PRINTF_P(PSTR("- Starting CCT transition: %d\n"), k);
+    DEBUGFX_PRINTF_P(PSTR("- Starting CCT transition: %d\n"), k);
     startTransition(strip.getTransition(), false); // start transition prior to change (no need to copy segment)
     cct = k;
     stateChanged = true; // send UDP/WS broadcast
@@ -506,8 +647,8 @@ Segment &Segment::setCCT(uint16_t k) {
 
 Segment &Segment::setOpacity(uint8_t o) {
   if (opacity != o) {
-    //DEBUGFX_PRINTF_P(PSTR("- Starting opacity transition: %d\n"), o);
-    startTransition(strip.getTransition(), blendingStyle != BLEND_STYLE_FADE); // start transition prior to change
+    DEBUGFX_PRINTF_P(PSTR("- Starting opacity transition: %d\n"), o);
+    startTransition(strip.getTransition(), transitionStyle != TRANSITION_FADE); // start transition prior to change
     opacity = o;
     stateChanged = true; // send UDP/WS broadcast
   }
@@ -517,8 +658,10 @@ Segment &Segment::setOpacity(uint8_t o) {
 Segment &Segment::setOption(uint8_t n, bool val) {
   bool prev = (options >> n) & 0x01;
   if (val == prev) return *this;
-  //DEBUGFX_PRINTF_P(PSTR("- Starting option transition: %d\n"), n);
-  if (n == SEG_OPTION_ON) startTransition(strip.getTransition(), blendingStyle != BLEND_STYLE_FADE); // start transition prior to change
+  if (n == SEG_OPTION_ON) {
+    DEBUGFX_PRINTF_P(PSTR("- Starting on/off transition: %d\n"), n);
+    startTransition(strip.getTransition(), transitionStyle != TRANSITION_FADE); // start transition prior to change
+  }
   if (val) options |=   0x01 << n;
   else     options &= ~(0x01 << n);
   stateChanged = true; // send UDP/WS broadcast
@@ -531,6 +674,7 @@ Segment &Segment::setMode(uint8_t fx, bool loadDefaults) {
   if (fx >= strip.getModeCount()) fx = 0; // set solid mode
   // if we have a valid mode & is not reserved
   if (fx != mode) {
+    DEBUGFX_PRINTF_P(PSTR("- Starting effect transition: %d\n"), fx);
     startTransition(strip.getTransition(), true); // set effect transitions (must create segment copy)
     mode = fx;
     int sOpt;
@@ -544,12 +688,12 @@ Segment &Segment::setMode(uint8_t fx, bool loadDefaults) {
       sOpt = extractModeDefaults(fx, "o1");  check1    = (sOpt >= 0) ? (bool)sOpt : false;
       sOpt = extractModeDefaults(fx, "o2");  check2    = (sOpt >= 0) ? (bool)sOpt : false;
       sOpt = extractModeDefaults(fx, "o3");  check3    = (sOpt >= 0) ? (bool)sOpt : false;
-      sOpt = extractModeDefaults(fx, "m12"); if (sOpt >= 0) map1D2D   = constrain(sOpt, 0, 7); else map1D2D = M12_Pixels;  // reset mapping if not defined (2D FX may not work)
+      sOpt = extractModeDefaults(fx, "m12"); if (sOpt >= 0) map1D2D   = constrain(sOpt, 0, M12_maxMapping); else map1D2D = M12_Pixels;  // reset mapping if not defined (2D FX may not work)
       sOpt = extractModeDefaults(fx, "rev"); if (sOpt >= 0) reverse   = (bool)sOpt;
       sOpt = extractModeDefaults(fx, "mi");  if (sOpt >= 0) mirror    = (bool)sOpt; // NOTE: setting this option is a risky business
       sOpt = extractModeDefaults(fx, "rY");  if (sOpt >= 0) reverse_y = (bool)sOpt;
       sOpt = extractModeDefaults(fx, "mY");  if (sOpt >= 0) mirror_y  = (bool)sOpt; // NOTE: setting this option is a risky business
-      sOpt = extractModeDefaults(fx, "rS");  if (sOpt >= 0) rotateSpeed = constrain(sOpt, 0, 15); // 0 = no rotation
+      sOpt = extractModeDefaults(fx, "rS");  if (sOpt >= 0) rotateSpeed = constrain(sOpt, 0, 15); // 8 = no rotation
       sOpt = extractModeDefaults(fx, "zA");  if (sOpt >= 0) zoomAmount  = constrain(sOpt, 0, 15); // 8 = no zoom
       sOpt = extractModeDefaults(fx, "zW");  if (sOpt >= 0) zoomWrap    = (bool)sOpt;
       sOpt = extractModeDefaults(fx, "zM");  if (sOpt >= 0) zoomMirror  = (bool)sOpt;
@@ -567,8 +711,8 @@ Segment &Segment::setMode(uint8_t fx, bool loadDefaults) {
 Segment &Segment::setPalette(uint8_t pal) {
   if (pal <= 255-customPalettes.size() && pal > FIXED_PALETTE_COUNT) pal = 0; // not built in palette or custom palette
   if (pal != palette) {
-    //DEBUGFX_PRINTF_P(PSTR("- Starting palette transition: %d\n"), pal);
-    startTransition(strip.getTransition(), blendingStyle != BLEND_STYLE_FADE); // start transition prior to change (no need to copy segment)
+    DEBUGFX_PRINTF_P(PSTR("- Starting palette transition: %d\n"), pal);
+    startTransition(strip.getTransition(), transitionStyle != TRANSITION_FADE || pal == 0 || palette == 0); // start transition prior to change
     palette = pal;
     stateChanged = true; // send UDP/WS broadcast
   }
@@ -577,14 +721,50 @@ Segment &Segment::setPalette(uint8_t pal) {
 
 Segment &Segment::setName(const char *newName) {
   if (newName) {
-    const int newLen = min(strlen(newName), (size_t)WLED_MAX_SEGNAME_LEN);
+    char *oldName = name;
+    const size_t newLen = min(strlen(newName), (size_t)WLED_MAX_SEGNAME_LEN);
     if (newLen) {
-      if (mode == FX_MODE_2DSCROLLTEXT) startTransition(strip.getTransition(), true); // if the name changes in scrolling text mode, we need to copy the segment for blending
-      if (name) name = static_cast<char*>(d_realloc(name, newLen+1)); // if WLED's realloc fails it will free old buffer
-      else      name = static_cast<char*>(d_malloc(newLen+1));
-      if (name) strlcpy(name, newName, newLen+1);
+      if (name && strlen(name) == newLen && strcmp(name, newName) == 0) return *this; // if name doesn't change skip everything
+      if (mode == FX_MODE_2DSCROLLTEXT) {
+        // if the name changes in scrolling text mode, we need to copy segment for blending
+        // this also ensures that mode_scrollingtext() doesn't use freed buffer
+        DEBUGFX_PRINTLN(F("- Starting name transition\n"));
+        startTransition(strip.getTransition(), true);
+      }
+      char *newBuf = static_cast<char*>(d_malloc(newLen+1));
+      if (newBuf) {
+        strlcpy(newBuf, newName, newLen+1);
+        name = newBuf;
+        d_free(oldName);
+      } else {
+        // if allocation failed copy as much as possible into existing buffer
+        DEBUGFX_PRINTLN(F("- New name allocation failed, using old buffer\n"));
+        if (name) strlcpy(name, newName, strlen(name)+1);
+      }
       return *this;
     }
+/*
+    if (mode == FX_MODE_2DSCROLLTEXT) {
+      DEBUGFX_PRINTLN(F("- Starting name transition\n"));
+      startTransition(strip.getTransition(), true); // if the name changes in scrolling text mode, we need to copy the segment for blending
+    }
+    if (name && newLen > strlen(name)) {
+      char *newBuf = static_cast<char*>(d_malloc(newLen+1));
+      if (newBuf) {
+        strlcpy(newBuf, newName, newLen+1);
+        name = newBuf;
+        d_free(oldName);
+      } else {
+        // if allocation failed copy as much as possible into existing buffer
+        strlcpy(name, newName, strlen(name)+1);
+      }
+    } else {
+      // do not reallocate buffer if new name fits into old one (sacrifice a few bytes)
+      if (!name) name = static_cast<char*>(d_malloc(newLen+1));
+      if (name) strlcpy(name, newName, newLen+1);
+    }
+    return *this;
+*/
   }
   return clearName();
 }
@@ -607,19 +787,20 @@ unsigned Segment::virtualHeight() const {
 // Constants for mapping mode "Pinwheel"
 #ifndef WLED_DISABLE_2D
 constexpr int Fixed_Scale = 16384; // fixpoint scaling factor (14bit for fraction)
+
 // Pinwheel helper function: matrix dimensions to number of rays
-static int getPinwheelLength(int vW, int vH) {
+static inline unsigned getPinwheelLength(unsigned vW, unsigned vH) {
   // Returns multiple of 8, prevents over drawing
   return (max(vW, vH) + 15) & ~7;
 }
-static void setPinwheelParameters(int i, int vW, int vH, int& startx, int& starty, int* cosVal, int* sinVal, bool getPixel = false) {
-  int steps = getPinwheelLength(vW, vH);
-  int baseAngle = ((0xFFFF + steps / 2) / steps);  // 360° / steps, in 16 bit scale round to nearest integer
-  int rotate = 0;
+
+static void setPinwheelParameters(unsigned i, unsigned vW, unsigned vH, int& startx, int& starty, int* cosVal, int* sinVal, bool getPixel = false) {
+  unsigned steps = getPinwheelLength(vW, vH);
+  unsigned baseAngle = ((0xFFFF + steps / 2) / steps);  // 360° / steps, in 16 bit scale round to nearest integer
+  unsigned rotate = 0;
   if (getPixel) rotate = baseAngle / 2; // rotate by half a ray width when reading pixel color
-  for (int k = 0; k < 2; k++) // angular steps for two consecutive rays
-  {
-    int angle = (i + k) * baseAngle + rotate;
+  for (unsigned k = 0; k < 2; k++) {    // angular steps for two consecutive rays
+    unsigned angle = (i + k) * baseAngle + rotate;
     cosVal[k] = (cos16_t(angle) * Fixed_Scale) >> 15; // step per pixel in fixed point, cos16 output is -0x7FFF to +0x7FFF
     sinVal[k] = (sin16_t(angle) * Fixed_Scale) >> 15; // using explicit bit shifts as dividing negative numbers is not equivalent (rounding error is acceptable)
   }
@@ -671,14 +852,22 @@ uint16_t Segment::maxMappingLength() const {
 }
 #endif
 
+// set clipping range
+void Segment::setClippingRect(unsigned startX, unsigned stopX, unsigned startY, unsigned stopY) {
+  _clipStart  = startX;
+  _clipStop   = stopX;
+  _clipStartY = startY;
+  _clipStopY  = stopY;
+}
+
 // pixel is clipped if it falls outside clipping range
 // if clipping start > stop the clipping range is inverted
-bool Segment::isPixelClipped(int i) const {
-  if (blendingStyle != BLEND_STYLE_FADE && isInTransition() && _clipStart != _clipStop) {
-    bool invert = _clipStart > _clipStop;  // ineverted start & stop
-    int start = invert ? _clipStop : _clipStart;
-    int stop  = invert ? _clipStart : _clipStop;
-    if (blendingStyle == BLEND_STYLE_FAIRY_DUST) {
+bool Segment::isPixelClipped(unsigned i) const {
+  if (transitionStyle != TRANSITION_FADE && isInTransition() && _clipStart != _clipStop) {
+    const bool invert = _clipStart > _clipStop;  // ineverted start & stop
+    unsigned   start  = invert ? _clipStop : _clipStart;
+    unsigned   stop   = invert ? _clipStart : _clipStop;
+    if (transitionStyle == TRANSITION_FAIRY_DUST) {
       unsigned len = stop - start;
       if (len < 2) return false;
       unsigned shuffled = hashInt(i) % len;
@@ -691,47 +880,58 @@ bool Segment::isPixelClipped(int i) const {
   return false;
 }
 
-void Segment::setPixelColor(int i, CRGBA col) const
-{
-  if (!isActive() || i < 0) return; // not active or invalid index
-#ifndef WLED_DISABLE_2D
-  const int vW = vWidth();   // segment width in logical pixels (can be 0 if segment is inactive)
-  const int vH = vHeight();  // segment height in logical pixels (is always >= 1)
-  int vStrip = i>>16; // hack to allow running on virtual strips (2D segment columns/rows)
-#endif
-  const int vL = vLength();
+void Segment::setStripPixelColor(unsigned i, const CRGBA &c) const {
+  // TODO: for now ignore W, CCT and opacity
+  const uint32_t col = hasWhite() ? c.color32 : (uint32_t)c.scale8(c.a);  // explicit uint32_t conversion strips alpha/white channel
+  unsigned indx = reverse ? virtualLength() - i - 1 : i;  // might use vLength()
+  strip.setPixelColor(start + indx, col);
+  if (mirror) {
+    indx = length() - indx - 1;
+    strip.setPixelColor(start + indx, col);
+  }
+}
+
+void Segment::setPixelColor(unsigned i, CRGBA col) const {
+  if (!isActive()) return; // not active or invalid index
+  #ifndef WLED_DISABLE_2D
+  unsigned vStrip = i>>16;        // hack to allow running on virtual strips (2D segment columns/rows)
+  #endif
+  const unsigned vL = vLength();
   // if the 1D effect is using virtual strips "i" will have virtual strip id stored in upper 16 bits
   // in such case "i" will be > virtualLength()
   i &= 0xFFFF;          // truncate vStrip index
   if (i >= vL) return;  // if pixel would still fall out of segment just exit
 
 #ifndef WLED_DISABLE_2D
+  const unsigned vW = vWidth();   // segment width in logical pixels (can be 0 if segment is inactive)
+  const unsigned vH = vHeight();  // segment height in logical pixels (is always >= 1)
+  void (Segment::*setPixelXY)(unsigned, unsigned, const CRGBA&) const = pixels ? &Segment::setPixelColorXYRaw : &Segment::setStripPixelColorXY;
   if (is2D()) {
     switch (map1D2D) {
       case M12_Pixels:
         // use all available pixels as a long strip (respect transpose)
-        setPixelColorXYRaw(i % vW, i / vW, col);
+        (this->*setPixelXY)(i % vW, i / vW, col);
         break;
       case M12_pBar:
         // expand 1D effect vertically or have it play on virtual strips
-        if (vStrip > 0)                   setPixelColorXYRaw(vStrip - 1, vH - i - 1, col);
-        else for (int x = 0; x < vW; x++) setPixelColorXYRaw(x, vH - i - 1, col);
+        if (vStrip > 0)                        (this->*setPixelXY)(vStrip - 1, vH - i - 1, col);
+        else for (unsigned x = 0; x < vW; x++) (this->*setPixelXY)(x, vH - i - 1, col);
         break;
       case M12_pArc: {
         // expand 1D effect in a circular manner
         // adapted code by @brandon502 wled#4994
-        if (i == 0)    { setPixelColorXYRaw(0, 0, col);       break; }  // with only 1 pixel to draw, return early
-        if (i == vL-1) { setPixelColorXYRaw(vW-1, vH-1, col); break; }  // extreme (last) pixel is always in corner
-        if (i == 2)      setPixelColorXYRaw(1, 1, col);                 // cover anomally (missing pixel with square detection)
+        if (i == 0)    { (this->*setPixelXY)(0, 0, col);       break; }  // with only 1 pixel to draw, return early
+        if (i == vL-1) { (this->*setPixelXY)(vW-1, vH-1, col); break; }  // extreme (last) pixel is always in corner
+        if (i == 2)    { (this->*setPixelXY)(1, 1, col);              }  // cover anomally (missing pixel with square detection)
         // Tony Barrera's circle algorithm
         // https://softwareengineering.stackexchange.com/questions/287478/drawing-concentric-circles-without-gaps/357445#357445
-        int x = 0, y = i;  // i is the radius
+        unsigned x = 0, y = i;  // i is the radius
         int d = -(i >> 1); // initial decision parameter
         while (x <= y) {
           if (i != x || i != y) { // prevent early square
             // as segment may not be square limit pixel drawing (faster than letting setPixelColorXY() decide)
-            if (x < vW && y < vH) setPixelColorXYRaw(x, y, col);
-            if (y < vW && x < vH) setPixelColorXYRaw(y, x, col);
+            if (x < vW && y < vH) (this->*setPixelXY)(x, y, col);
+            if (y < vW && x < vH) (this->*setPixelXY)(y, x, col);
           }
           if (d <= 0) d += ++x;
           else        d -= --y;
@@ -742,10 +942,10 @@ void Segment::setPixelColor(int i, CRGBA col) const
         // corner expansion can work on non-square segments, but virtualLength() returns
         // maximum dimension (either virtualWidth() or virtualHeight()) so we needt to limit
         // drawing in that particular dimension
-        int w = min(i, vW - 1);
-        int h = min(i, vH - 1);
-        if (i < vH) for (int x = 0; x <= w; x++) setPixelColorXYRaw(x, i, col);
-        if (i < vW) for (int y = 0; y <= h; y++) setPixelColorXYRaw(i, y, col);
+        unsigned w = min(i, vW - 1);
+        unsigned h = min(i, vH - 1);
+        if (i < vH) for (unsigned x = 0; x <= w; x++) (this->*setPixelXY)(x, i, col);
+        if (i < vW) for (unsigned y = 0; y <= h; y++) (this->*setPixelXY)(i, y, col);
         break;
       }
       case M12_sPinwheel: {
@@ -776,7 +976,7 @@ void Segment::setPixelColor(int i, CRGBA col) const
           int idx = 0;
           int err = dx + dy;
           while (true) {
-            if ((unsigned)x0 >= (unsigned)vW || (unsigned)y0 >= (unsigned)vH) {
+            if ((unsigned)x0 >= vW || (unsigned)y0 >= vH) {
               closestEdgeIdx = min(closestEdgeIdx, idx-2);
               break; // stop if outside of grid (exploit unsigned int overflow)
             }
@@ -798,11 +998,11 @@ void Segment::setPixelColor(int i, CRGBA col) const
           int idx = (lineLength[shortLineIdx] - 1) * 2; // last valid coordinate index
           int lastX = lineCoords[shortLineIdx][idx++];
           int lastY = lineCoords[shortLineIdx][idx++];
-          bool keepX = lastX == 0 || lastX == vW - 1;
+          bool keepX = lastX == 0 || lastX == (int)vW - 1;
           for (int d = 0; d < abs(diff); d++) {
-            lineCoords[shortLineIdx][idx] = keepX ? lastX :lineCoords[longLineIdx][idx];
+            lineCoords[shortLineIdx][idx] = keepX ? lastX : lineCoords[longLineIdx][idx];
             idx++;
-            lineCoords[shortLineIdx][idx] =  keepX ? lineCoords[longLineIdx][idx] : lastY;
+            lineCoords[shortLineIdx][idx] = keepX ? lineCoords[longLineIdx][idx] : lastY;
             idx++;
           }
         }
@@ -810,8 +1010,8 @@ void Segment::setPixelColor(int i, CRGBA col) const
         // draw and block-fill the line coordinates. Note: block filling only efficient if angle between lines is small
         closestEdgeIdx += 2;
         int max_i = getPinwheelLength(vW, vH) - 1;
-        bool drawFirst = !(prevRays[0] == i - 1 || (i == 0 && prevRays[0] == max_i)); // draw first line if previous ray was not adjacent including wrap
-        bool drawLast  = !(prevRays[0] == i + 1 || (i == max_i && prevRays[0] == 0)); // same as above for last line
+        bool drawFirst = !(prevRays[0] == (int)i - 1 || ((int)i == 0 && prevRays[0] == max_i)); // draw first line if previous ray was not adjacent including wrap
+        bool drawLast  = !(prevRays[0] == (int)i + 1 || ((int)i == max_i && prevRays[0] == 0)); // same as above for last line
         for (int idx = 0; idx < lineLength[longLineIdx] * 2;) { //!! should be long line idx!
           int x1 = lineCoords[0][idx];
           int x2 = lineCoords[1][idx++];
@@ -825,7 +1025,7 @@ void Segment::setPixelColor(int i, CRGBA col) const
           bool alwaysDraw = (drawFirst && drawLast) || // No adjacent rays, draw all pixels
                             (idx > closestEdgeIdx)  || // Edge pixels on uneven lines are always drawn
                             (i == 0 && idx == 2)    || // Center pixel special case
-                            (i == prevRays[1]);        // Effect drawing twice in 1 frame
+                            ((int)i == prevRays[1]);   // Effect drawing twice in 1 frame
           for (int x = minX; x <= maxX; x++) {
             for (int y = minY; y <= maxY; y++) {
               bool onLine1 = x == x1 && y == y1;
@@ -834,7 +1034,7 @@ void Segment::setPixelColor(int i, CRGBA col) const
                   (!onLine1 && (!onLine2 || drawLast))  || // Middle pixels and line2 if drawLast
                   (!onLine2 && (!onLine1 || drawFirst))    // Middle pixels and line1 if drawFirst
                 ) {
-                if (x < vW && y < vH) setPixelColorXYRaw(x, y, col);
+                if (x < (int)vW && y < (int)vH) (this->*setPixelXY)(x, y, col);
               }
             }
           }
@@ -848,31 +1048,29 @@ void Segment::setPixelColor(int i, CRGBA col) const
   } else if (Segment::maxHeight != 1 && (width() == 1 || height() == 1)) {
     if (start < Segment::maxWidth*Segment::maxHeight) {
       // we have a vertical or horizontal 1D segment (WARNING: virtual...() may be transposed)
-      int x = 0, y = 0;
+      unsigned x = 0, y = 0;
       if (vH > 1) y = i;
       if (vW > 1) x = i;
-      if (x < vW && y < vH) setPixelColorXYRaw(x, y, col);
+      if (x < vW && y < vH) (this->*setPixelXY)(x, y, col);
       return;
     }
   }
 #endif
-  setPixelColorRaw(i, col);
+  if (pixels) setPixelColorRaw(i, col);
+  else setStripPixelColor(i, col);
 }
 
-CRGBA Segment::getPixelColor(int i) const
-{
-  if (!isActive() || i < 0) return 0; // not active or invalid index
-
+CRGBA Segment::getPixelColor(unsigned i) const {
 #ifndef WLED_DISABLE_2D
-  int vStrip = i>>16; // virtual strips are only relevant in Bar expansion mode
+  unsigned vStrip = i>>16; // virtual strips are only relevant in Bar expansion mode
 #endif
   i &= 0xFFFF;
-  if (i >= (int)vLength()) return 0;
+  if (i >= vLength() || !isActive()) return 0; // not active or invalid index
 
 #ifndef WLED_DISABLE_2D
   if (is2D()) {
-    const int vW = vWidth();   // segment width in logical pixels (can be 0 if segment is inactive)
-    const int vH = vHeight();  // segment height in logical pixels (is always >= 1)
+    const unsigned vW = vWidth();   // segment width in logical pixels (can be 0 if segment is inactive)
+    const unsigned vH = vHeight();  // segment height in logical pixels (is always >= 1)
     int x = 0, y = 0;
     switch (map1D2D) {
       case M12_Pixels:
@@ -888,9 +1086,9 @@ CRGBA Segment::getPixelColor(int i) const
           // using diagonal/hypotenuse pixel has a drawback as not every arc paints diagonal pixels
           // so we need to reverse-plot the circle to find a pixel that was painted
           // using Barerra's circle algorithm (see above, i is outside of segment dimensions)
-          int cx = 0, cy = i;     // i is the radius (i.e. > vW or vH)
-          int d = -(i >> 1);      // initial decision parameter
-          int validCount = 0;     // count of valid pixels found
+          unsigned cx = 0, cy = i;  // i is the radius (i.e. > vW or vH)
+          int d = -(i >> 1);        // initial decision parameter
+          int validCount = 0;       // count of valid pixels found
           while (cx <= cy && validCount < 2) { // when we find 2 valid pixels we are done otherwise continue until circle is complete
             if      (cy < vH && cx < vW) { x = cx; y = cy; validCount++; }
             else if (cy < vW && cx < vH) { x = cy; y = cx; validCount++; }
@@ -912,7 +1110,7 @@ CRGBA Segment::getPixelColor(int i) const
         int maxX = (vW-1) * Fixed_Scale;
         int maxY = (vH-1) * Fixed_Scale;
         // trace ray from center until we hit any edge - to avoid rounding problems, we use fixed point coordinates
-        while ((x < maxX)  && (y < maxY) && (x > Fixed_Scale) && (y > Fixed_Scale)) {
+        while ((x < maxX) && (y < maxY) && (x > Fixed_Scale) && (y > Fixed_Scale)) {
           x += cosVal[0]; // advance to next position
           y += sinVal[0];
         }
@@ -921,11 +1119,11 @@ CRGBA Segment::getPixelColor(int i) const
         break;
       }
     }
-    if (x >= vW || y >= vH) return CRGBA(0, 0, 0, hasWhite() ? 0 : 255); // out of bounds
+    if (x >= (int)vW || y >= (int)vH) return CRGBA(0, 0, 0, hasWhite() ? 0 : 255); // out of bounds
     i = XY(x, y);
   }
 #endif
-  return getPixelColorRaw(i);
+  return pixels ? getPixelColorRaw(i) : strip.getPixelColor(start + i);
 }
 
 void Segment::refreshLightCapabilities() const {
@@ -956,6 +1154,7 @@ void Segment::refreshLightCapabilities() const {
           // if auto white calculation from RGB is disabled/optional (None/Dual), allow white channel adjustments
           if ( whiteSlider) capabilities |= SEG_CAPABILITY_W;
         }
+        if (bus->is16bit()) capabilities |= SEG_CAPABILITY_16BIT;
         break;
       }
     }
@@ -968,8 +1167,12 @@ void Segment::refreshLightCapabilities() const {
  */
 void Segment::fill(CRGBA c) const {
   if (!isActive()) return; // not active
-  for (unsigned i = 0; i < length(); i++) setPixelColorRaw(i,c); // always fill all pixels (blending will take care of grouping, spacing and clipping)
+  void (Segment::*setPixel)(unsigned, const CRGBA&) const = pixels ? &Segment::setPixelColorRaw : &Segment::setStripPixelColor;
+  for (unsigned i = 0; i < length(); i++) (this->*setPixel)(i,c); // always fill all pixels (blending will take care of grouping, spacing and clipping)
 }
+
+// formula that converts linear rate into parabolic/non-linear, keeping 0 and 255
+inline static uint8_t getMappedRate(uint8_t rate) { return ((int)rate*rate*240 + 255*(255 - rate)) / 61200; }
 
 /*
  * fade out function, higher rate = quicker fade
@@ -978,23 +1181,42 @@ void Segment::fill(CRGBA c) const {
  */
 void Segment::fade_out(uint8_t rate) const {
   if (!isActive()) return; // not active
-  rate = (256-rate) >> 1;
-  const int mappedRate = 256 / (rate + 1);
+  const uint8_t mappedRate = 256 / (((256-rate) >> 1) + 1) - 1; // range [0, 255] extremely non-linear
   // always fade all pixels (blending will take care of grouping, spacing and clipping)
-  for (unsigned j = 0; j < length(); j++) {
-    CRGBA color = getPixelColorRaw(j);
-    if (color == colors[1]) continue;   // already at target color
-    for (int i = 0; i < 4; i ++) {
-      uint8_t c2 = colors[1].raw[i];    // get background channel
-      uint8_t c1 = color[i];            // get foreground channel
-      // we can't use bitshift since we are using int
-      int delta = (c2 - c1) * mappedRate / 256;
-      // if fade isn't complete, make sure delta is at least 1 (fixes rounding issues)
-      if (delta == 0) delta += (c2 == c1) ? 0 : (c2 > c1) ? 1 : -1;
-      // stuff new value back into color
-      color[i] = constrain(c1 + delta, 0, 255);
+  if (pixels) {
+    for (unsigned j = 0; j < length(); j++) {
+      CRGBA color = getPixelColorRaw(j);
+      if (color == colors[1]) continue;   // already at target color
+      //color.nblend(colors[1], mappedRate);
+      for (int i = 0; i < 4; i ++) {
+        uint8_t c2 = colors[1].raw[i];    // get background channel
+        uint8_t c1 = color[i];            // get foreground channel
+        // we can't use bitshift since we are using int
+        int delta = (c2 - c1) * mappedRate / 256;
+        // if fade isn't complete, make sure delta is at least 1 (fixes rounding issues)
+        if (delta == 0) delta += (c2 == c1) ? 0 : (c2 > c1) ? 1 : -1;
+        // stuff new value back into color
+        color[i] = constrain(c1 + delta, 0, 255);
+      }
+      setPixelColorRaw(j, color);
     }
-    setPixelColorRaw(j, color);
+  } else {
+    for (unsigned j = 0; j < length(); j++) {
+      CRGBA color = strip.getPixelColor(start + j);
+      if (color == colors[1]) continue;   // already at target color
+      //color.nblend(colors[1], mappedRate);
+      for (int i = 0; i < 4; i ++) {
+        uint8_t c2 = colors[1].raw[i];    // get background channel
+        uint8_t c1 = color[i];            // get foreground channel
+        // we can't use bitshift since we are using int
+        int delta = (c2 - c1) * mappedRate / 256;
+        // if fade isn't complete, make sure delta is at least 1 (fixes rounding issues)
+        if (delta == 0) delta += (c2 == c1) ? 0 : (c2 > c1) ? 1 : -1;
+        // stuff new value back into color
+        color[i] = constrain(c1 + delta, 0, 255);
+      }
+      setStripPixelColor(j, color);
+    }
   }
 }
 
@@ -1002,15 +1224,29 @@ void Segment::fade_out(uint8_t rate) const {
 void Segment::fadeToSecondaryBy(uint8_t fadeBy) const {
   if (!isActive() || fadeBy == 0) return;   // optimization - no scaling to apply
   // always fade all pixels (blending will take care of grouping, spacing and clipping)
-  for (unsigned i = 0; i < length(); i++) blendPixelColorRaw(i, colors[1], fadeBy);
+  const uint8_t mappedFade = getMappedRate(fadeBy); // range [0, 255] non-linear; to behave more like fade_out()
+  if (pixels) for (unsigned i = 0; i < length(); i++) setPixelColorRaw(i, getPixelColorRaw(i).nblend(colors[1], mappedFade));
+  else        for (unsigned i = 0; i < length(); i++) setStripPixelColor(i, getPixelColor(i).nblend(colors[1], mappedFade));
 }
 
 // fades all pixels to black using nscale8()
+// fading is highly dependant on frame rate (higher frame rates, faster fading)
 void Segment::fadeToBlackBy(uint8_t fadeBy) const {
   if (!isActive() || fadeBy == 0) return;   // optimization - no scaling to apply
   // always fade all pixels (blending will take care of grouping, spacing and clipping)
   uint8_t scale = 255 - fadeBy; // slight optimization
-  for (unsigned i = 0; i < length(); i++) fadePixelColorRaw(i, scale); // will not fade white channel
+  if (pixels) for (unsigned i = 0; i < length(); i++) setPixelColorRaw(i, getPixelColorRaw(i).nscale8_video(scale)); // will not fade white channel
+  else        for (unsigned i = 0; i < length(); i++) setStripPixelColor(i, getPixelColor(i).nscale8_video(scale)); // will not fade white channel
+}
+
+// fades all pixels to transparent
+// fading is highly dependant on frame rate (higher frame rates, faster fading)
+void Segment::fadeOut(uint8_t fadeBy) const {
+  if (!isActive() || fadeBy == 0 || hasWhite()) return;   // optimization - no scaling to apply
+  // always fade all pixels (blending will take care of grouping, spacing and clipping)
+  const uint8_t mappedFade = getMappedRate(fadeBy); // range [0, 255] non-linear; to behave more like fade_out()
+  if (pixels) for (unsigned i = 0; i < length(); i++) setPixelColorRaw(i, getPixelColorRaw(i).nfadeOut(mappedFade));
+  else        for (unsigned i = 0; i < length(); i++) setStripPixelColor(i, getPixelColor(i).nfadeOut(mappedFade));
 }
 
 /*
@@ -1037,14 +1273,26 @@ void Segment::blur1D(uint8_t blur_amount, bool smear) const {
   CRGBA carryover(BLACK);
   // we can use get/setPixelColorRaw() and vLength() since is2D() handles possible 1D->2D mapping (blurs entire 2D segment)
   // we will also blur alpha channel if we have RGB only strip
-  for (unsigned i = 0; i < vlength; i++) {
-    CRGBA cur = getPixelColorRaw(i);
-    CRGBA part = cur.scale8(seep);
-    cur.nscale8(keep);
-    cur += carryover;
-    if (i > 0) addPixelColorRaw(i - 1, part);
-    setPixelColorRaw(i, cur); // first pixel
-    carryover = part;
+  if (pixels) {
+    for (unsigned i = 0; i < vlength; i++) {
+      CRGBA cur = getPixelColorRaw(i);
+      CRGBA part = cur.scale8(seep);
+      cur.nscale8(keep);
+      cur += carryover;
+      if (i > 0) setPixelColorRaw(i - 1, getPixelColorRaw(i - 1).nadd(part));
+      setPixelColorRaw(i, cur); // first pixel
+      carryover = part;
+    }
+  } else {
+    for (unsigned i = 0; i < vlength; i++) {
+      CRGBA cur = strip.getPixelColor(start + i);
+      CRGBA part = cur.scale8(seep);
+      cur.nscale8(keep);
+      cur += carryover;
+      if (i > 0) setStripPixelColor(i - 1, getPixelColor(i - 1).nadd(part));
+      setStripPixelColor(i, cur); // first pixel
+      carryover = part;
+    }
   }
 }
 
@@ -1053,7 +1301,7 @@ void Segment::blur1D(uint8_t blur_amount, bool smear) const {
  * @param i Palette Index (if mapping is true, the full palette will be _virtualSegmentLength long, if false, 255). Will wrap around automatically.
  * @param mapping if true, LED position in segment is considered for color
  * @param moving FastLED palettes will usually wrap back to the start smoothly. Set to true if effect has moving palette and you want wrap.
- * @param mcol If the default palette 0 is selected, return the standard color 0, 1 or 2 instead. If >2, Party palette is used instead
+ * @param mcol If the default palette 0 is selected, return the standard color 0, 1 or 2 instead. If >2 rainbow colors are used if not pixel-mapped otherwise Default/Partycolors palette
  * @param pbri Value to scale the brightness of the returned color by. Default is 255. (no scaling)
  * @returns Single color from palette
  */
@@ -1118,67 +1366,46 @@ void WS2812FX::finalizeInit() {
   //reset segment runtimes
   restartRuntime();
 
-  // for the lack of better place enumerate ledmaps here
-  // if we do it in json.cpp (serializeInfo()) we are getting flashes on LEDs
-  // unfortunately this means we do not get updates after uploads
-  // the other option is saving UI settings which will cause enumeration
-  enumerateLedmaps();
-
-  _hasRGB = _hasWhiteChannel = _hasCCT = _isOffRefreshRequired = false;
+  _options = 0; // _hasRGB = _hasWhiteChannel = _hasCCT = _isOffRefreshRequired = false;
   BusManager::removeAll();
 
   unsigned digitalCount = 0;
-  #if defined(ARDUINO_ARCH_ESP32) && !defined(CONFIG_IDF_TARGET_ESP32C3)
+  unsigned maxI2S = 0;
+#if defined(ARDUINO_ARCH_ESP32) && !defined(CONFIG_IDF_TARGET_ESP32C3)
   // determine if it is sensible to use parallel I2S outputs on ESP32 (i.e. more than 5 outputs = 1 I2S + 4 RMT)
-  unsigned maxLedsOnBus = 0;
+  bool needsParallelI2S = useParallelI2S;
   unsigned busType = 0;
   for (const auto &bus : busConfigs) {
     if (Bus::isDigital(bus.type) && !Bus::is2Pin(bus.type)) {
-      digitalCount++;
-      if (busType == 0) busType = bus.type; // remember first bus type
-      if (busType != bus.type) {
-        DEBUG_PRINTF_P(PSTR("Mixed digital bus types detected! Forcing single I2S output.\n"));
-        useParallelI2S = false; // mixed bus types, no parallel I2S
+      const unsigned memB = bus.memUsage(digitalCount++);   // does not include DMA/RMT buffer
+      if (digitalCount <= WLED_MAX_RMT_CHANNELS) continue;  // no restrictions for RMT buses
+      if (busType == 0) busType = bus.type;                 // remember first I2S bus type
+      if (busType != bus.type || bus.count > MAX_I2S_LEDS) {
+        DEBUG_PRINTF_P(PSTR("Mixed digital I2S bus types detected or too many LEDs! Forcing single I2S output.\n"));
+        needsParallelI2S = false; // mixed bus types, no parallel I2S
       }
-      if (bus.count > maxLedsOnBus) maxLedsOnBus = bus.count;
+      if (memB > maxI2S) maxI2S = memB;
     }
   }
-  DEBUG_PRINTF_P(PSTR("Maximum LEDs on a bus: %u\nDigital buses: %u\n"), maxLedsOnBus, digitalCount);
-  // we may remove 600 LEDs per bus limit when NeoPixelBus is updated beyond 2.8.3
-  if (digitalCount > 1 && maxLedsOnBus <= 600 && useParallelI2S) BusManager::useParallelOutput(); // must call before creating buses
-  else useParallelI2S = false; // enforce single I2S
-  digitalCount = 0;
-  #endif
+  // we may remove 600 LEDs per bus limit if there is more than 60kB free DMA memory (S3 or plain ESP32 without usermods)
+  if (needsParallelI2S && digitalCount > WLED_MAX_RMT_CHANNELS+1) {
+    BusManager::useParallelOutput(); // must call before creating buses
+    maxI2S *= 8;
+  }
+  DEBUG_PRINTF_P(PSTR("Maximum I2S memory: %uB\nDigital buses: %u\n"), maxI2S, digitalCount);
+  digitalCount = 0; // reset for actual bus creation
+#endif
 
   DEBUG_PRINTF_P(PSTR("Heap before buses: %d\n"), getFreeHeapSize());
   // create buses/outputs
   unsigned mem = 0;
-  unsigned maxI2S = 0;
   for (const auto &bus : busConfigs) {
-    unsigned memB = bus.memUsage(Bus::isDigital(bus.type) && !Bus::is2Pin(bus.type) ? digitalCount++ : 0); // does not include DMA/RMT buffer
-    mem += memB;
-    // estimate maximum I2S memory usage (only relevant for digital non-2pin busses)
-    #if !defined(CONFIG_IDF_TARGET_ESP32C3) && !defined(ESP8266)
-      #if defined(CONFIG_IDF_TARGET_ESP32) || defined(CONFIG_IDF_TARGET_ESP32S3)
-    const bool usesI2S = ((useParallelI2S && digitalCount <= 8) || (!useParallelI2S && digitalCount == 1));
-      #elif defined(CONFIG_IDF_TARGET_ESP32S2)
-    const bool usesI2S = (useParallelI2S && digitalCount <= 8);
-      #else
-    const bool usesI2S = false;
-      #endif
-    if (Bus::isDigital(bus.type) && !Bus::is2Pin(bus.type) && usesI2S) {
-      #ifdef NPB_CONF_4STEP_CADENCE
-      constexpr unsigned stepFactor = 4; // 4 step cadence (4 bits per pixel bit)
-      #else
-      constexpr unsigned stepFactor = 3; // 3 step cadence (3 bits per pixel bit)
-      #endif
-      unsigned i2sCommonSize = stepFactor * bus.count * (3*Bus::hasRGB(bus.type)+Bus::hasWhite(bus.type)+Bus::hasCCT(bus.type)) * (Bus::is16bit(bus.type)+1);
-      if (i2sCommonSize > maxI2S) maxI2S = i2sCommonSize;
-    }
-    #endif
+    const bool isDigitalNon2Pin = Bus::isDigital(bus.type) && !Bus::is2Pin(bus.type);
+    unsigned memB = bus.memUsage(isDigitalNon2Pin ? digitalCount++ : 0); // does not include DMA/RMT buffer
+    if (!isDigitalNon2Pin || digitalCount <= WLED_MAX_RMT_CHANNELS) mem += memB;
     if (mem + maxI2S <= MAX_LED_MEMORY) {
       if (BusManager::add(bus) < 0) {
-        DEBUG_PRINTF_P(PSTR("Bus %d (%d) #%u created but not valid!\n"), (int)bus.type, (int)bus.count, digitalCount);
+        DEBUG_PRINTF_P(PSTR("Bus %d (%d) #%u not created or not valid!\n"), (int)bus.type, (int)bus.count, digitalCount);
         break;
       }
     } else {
@@ -1200,7 +1427,7 @@ void WS2812FX::finalizeInit() {
     _hasCCT          |= bus->hasCCT();
     _hasRGB          |= bus->hasRGB();
     //refresh is required to remain off if at least one of the strips requires the refresh.
-    _isOffRefreshRequired |= bus->isOffRefreshRequired() && !bus->isPWM(); // use refresh bit for phase shift with analog
+    _isOffRefreshRequired |= bus->isOffRefreshRequired() && !(bus->isPWM() || bus->isHub75()); // use refresh bit for phase shift with analog or hub75
     unsigned busEnd = bus->getStart() + bus->getLength();
     if (busEnd > _length) _length = busEnd;
     // This must be done after all buses have been created, as some kinds (parallel I2S) interact
@@ -1221,7 +1448,7 @@ void WS2812FX::finalizeInit() {
       _hasWhiteChannel = _hasCCT = _isOffRefreshRequired = false;
       _hasRGB = true;
       BusManager::getBus(0)->begin();
-      BusManager::getBus(0)->setBrightness(scaledBri(bri));
+      BusManager::getBus(0)->setBrightness(bri);
       DEBUG_PRINTLN(F("Added fallback bus."));
     }
   }
@@ -1233,15 +1460,9 @@ void WS2812FX::finalizeInit() {
   Segment::maxHeight = 1;
 
   //segments are created in makeAutoSegments();
-  DEBUG_PRINTLN(F("Loading custom palettes"));
-  loadCustomPalettes(); // (re)load all custom palettes
   DEBUG_PRINTLN(F("Loading custom ledmaps"));
   deserializeMap();     // (re)load default ledmap (will also setUpMatrix() if ledmap does not exist)
-
-  // allocate frame buffer after matrix has been set up (gaps!)
-  // use IRAM/PSRAM if available: there is no measurable perfomance impact between PSRAM and DRAM on S2/S3 with QSPI PSRAM for this buffer
-  p_free(_pixels);
-  _pixels = static_cast<uint32_t*>(allocate_buffer(getLengthTotal() * sizeof(uint32_t), BFRALLOC_PREFER_PSRAM | BFRALLOC_NOBYTEACCESS | BFRALLOC_CLEAR));
+  reallocatePixelBuffer();  // fix for wled#5669
   DEBUG_PRINTF_P(PSTR("strip buffer %uB @ %p\n"), getLengthTotal() * sizeof(uint32_t), _pixels);
   DEBUG_PRINTF_P(PSTR("Heap after strip init: %uB\n"), getFreeHeapSize());
 }
@@ -1252,10 +1473,10 @@ void WS2812FX::service() {
   if (nowUp - _lastShow < MIN_SHOW_DELAY || _suspend) return;
   bool doShow = false;
 
+  applySegmentUpdates(); // apply any geometry updates (e.g. segment length changes) before servicing segments
+
   _isServicing = true;
   _segment_index = 0;
-
-  applySegmentGeometryUpdates(); // apply any geometry updates (e.g. segment length changes) before servicing segments
 
   for (Segment &seg : _segments) {
     if (_suspend) break; // immediately stop processing segments if suspend requested during service()
@@ -1265,42 +1486,47 @@ void WS2812FX::service() {
     // reset the segment runtime data if needed
     seg.resetIfRequired();
 
-    if (!seg.isActive()) continue;
-
+    const bool mustUpdate = _triggered || (doShow && seg.mode == FX_MODE_STATIC);
+    // only run effect function on active segment, if not frozen and not off (except in transition)
     // last condition ensures all solid segments are updated at the same time
-    if (nowUp > seg.next_time || _triggered || (doShow && seg.mode == FX_MODE_STATIC))
-    {
+    if (seg.isActive() && !seg.freeze && (seg.on || seg.isInTransition()) && (mustUpdate || seg.needsUpdate(nowUp))) {
       doShow = true;
-      unsigned frameDelay = FRAMETIME;
 
-      if (!seg.freeze) { //only run effect function if not frozen
-        // Effect blending
-        uint16_t prog = seg.progress();
+      #if defined(BOARD_HAS_PSRAM) && (defined(CONFIG_IDF_TARGET_ESP32S2)|| defined(CONFIG_IDF_TARGET_ESP32S3))
+      // preload PSRAM buffer into cache
+      preload_psram_buffer(seg.getPixels(), seg.length() * sizeof(CRGBA));
+      #endif
+
+      // Effect blending
+      uint16_t prog = seg.progress();
+      // rely on segment's pixel buffer to maintain pixel values if effect function is not called
+      if (mustUpdate || nowUp >= seg.next_time) {
         seg.beginDraw(prog);                // set up parameters for get/setPixelColor() (will also blend colors and palette if blend style is FADE)
         _currentSegment = &seg;             // set current segment for effect functions (SEGMENT & SEGENV)
         // workaround for on/off transition to respect blending style
-        frameDelay = (*_mode[seg.mode])();  // run new/current mode (needed for bri workaround)
+        seg.next_time = nowUp + (*_mode[seg.mode])();  // run new/current mode (needed for bri workaround)
         seg.call++;
-        // if segment is in transition and no old segment exists we don't need to run the old mode
-        // (blendSegments() takes care of On/Off transitions and clipping)
-        Segment *segO = seg.getOldSegment();
-        if (segO && segO->isActive() && (seg.mode != segO->mode || blendingStyle != BLEND_STYLE_FADE ||
-            (segO->name != seg.name && segO->name && seg.name && strncmp(segO->name, seg.name, WLED_MAX_SEGNAME_LEN) != 0))) {
-          Segment::modeBlend(true);         // set semaphore for beginDraw() to blend colors and palette
-          segO->beginDraw(prog);            // set up palette & colors (also sets draw dimensions), parent segment has transition progress
-          _currentSegment = segO;           // set current segment
-          // workaround for on/off transition to respect blending style
-          frameDelay = min(frameDelay, (unsigned)(*_mode[segO->mode])());  // run old mode (needed for bri workaround; semaphore!!)
-          segO->call++;                     // increment old mode run counter
-          Segment::modeBlend(false);        // unset semaphore
-        }
-        if (seg.isInTransition() && frameDelay > FRAMETIME) frameDelay = FRAMETIME; // force faster updates during transition
       }
 
-      seg.next_time = nowUp + frameDelay;
+      // if segment is in transition and no old segment exists we don't need to run the old mode
+      // (blendSegments() takes care of On/Off transitions and clipping)
+      Segment *segO = seg.getOldSegment();
+      if (segO && /*segO->isActive() &&*/ (seg.mode != segO->mode || transitionStyle != TRANSITION_FADE ||
+          (segO->name != seg.name && segO->name && seg.name && strncmp(segO->name, seg.name, WLED_MAX_SEGNAME_LEN) != 0))) {
+        // rely on old segment's pixel buffer to maintain pixel values if effect function is not called
+        if (mustUpdate || nowUp >= segO->next_time) {
+          segO->beginDraw(prog);            // set up palette & colors (also sets draw dimensions), parent segment has transition progress
+          _currentSegment = segO;           // set current segment
+          segO->next_time = nowUp + (*_mode[segO->mode])();  // run old mode
+          segO->call++;                     // increment old mode run counter
+        }
+      }
     }
     _segment_index++;
   }
+  // if _frametime has passed and no segments updated (doShow==false) we will still do show()
+  // this will allow brightness change to be applied regardless of actual pixels change
+  if (nowUp - _lastShow >= _frametime) doShow = true;
 
   #ifdef WLED_DEBUG_FX
   if (millis() - nowUp > _frametime) DEBUGFX_PRINTF_P(PSTR("Slow effects %u/%d.\n"), (unsigned)(millis()-nowUp), (int)_frametime);
@@ -1314,7 +1540,7 @@ void WS2812FX::service() {
   if (millis() - nowUp > _frametime) DEBUGFX_PRINTF_P(PSTR("Slow strip %u/%d.\n"), (unsigned)(millis()-nowUp), (int)_frametime);
   #endif
 
-  _triggered = false;
+  if (!_suspend) _triggered = false;  // remove triggered flag if not suspended
   _isServicing = false;
 }
 
@@ -1348,7 +1574,7 @@ static uint8_t _hue       (uint8_t a, uint8_t b) { return a; } // not really use
 static uint8_t _sat       (uint8_t a, uint8_t b) { return a; } // not really used, but implemented for completeness
 static uint8_t _val       (uint8_t a, uint8_t b) { return a; } // not really used, but implemented for completeness
 
-void WS2812FX::blendSegment(const Segment &topSegment) const {
+void WS2812FX::blendSegment(const Segment &topSegment, uint8_t *_pixelCCT) const {
 
   typedef uint8_t(*FuncType)(uint8_t, uint8_t);
   // when expanding the funcs array, also update "bm" property limits in json.cpp
@@ -1360,35 +1586,35 @@ void WS2812FX::blendSegment(const Segment &topSegment) const {
     _stencil,    _hue,       _sat,      _val
   };
 
-  const size_t blendMode = topSegment.blendMode < (sizeof(funcs) / sizeof(FuncType)) ? topSegment.blendMode : 0;
+  const size_t blendMode = topSegment.blendMode < countof(funcs) ? topSegment.blendMode : 0;
   const auto func  = funcs[blendMode]; // blendMode % (sizeof(funcs) / sizeof(FuncType))
-  const auto blend = [&](uint32_t t, uint32_t b){ 
+  const auto blend = [&](uint32_t t, uint32_t b){
     // handle special modes first
     switch (blendMode) {
-      case 0 : return t;              // top (faster than lambda)
-      case 1 : return b;              // bottom (faster than lambda)
-      case 2 : return color_add(t,b); // add (faster than lambda)
+      case 0 : return t;              // top (faster than channel lambda)
+      case 1 : return b;              // bottom (faster than channel lambda)
+      case 2 : return color_add(t,b); // add (faster than channel lambda)
       case 16: return t ? t : b;      // stencil (use top layer if not black, else bottom)
-      case 17: { // hue (uses top hue, bottom saturation & value)
+      case 17: { // hue (uses top hue, bottom saturation & value), keeps top white channel
         CHSV32 ht = CHSV32(t), hb = CHSV32(b);
         CHSV32 hc(ht.h, hb.s, hb.v);
-        uint32_t c;
+        CRGBA c; c = t;
         hsv2rgb(hc, c);
-        return c;
+        return c.color32;
       }
-      case 18: { // saturation (uses top saturation, bottom hue & value)
+      case 18: { // saturation (uses top saturation, bottom hue & value), keeps top white channel
         CHSV32 ht = CHSV32(t), hb = CHSV32(b);
         CHSV32 hc(hb.h, ht.s, hb.v);
-        uint32_t c;
+        CRGBA c; c = t;
         hsv2rgb(hc, c);
-        return c;
+        return c.color32;
       }
-      case 19: { // value (uses top value, bottom hue & saturation)
+      case 19: { // value (uses top value, bottom hue & saturation), keeps top white channel
         CHSV32 ht = CHSV32(t), hb = CHSV32(b);
         CHSV32 hc(hb.h, hb.s, ht.v);
-        uint32_t c;
+        CRGBA c; c = t;
         hsv2rgb(hc, c);
-        return c;
+        return c.color32;
       }
     }
     return RGBW32(func(R(t),R(b)), func(G(t),G(b)), func(B(t),B(b)), func(W(t),W(b)));
@@ -1401,78 +1627,231 @@ void WS2812FX::blendSegment(const Segment &topSegment) const {
   const size_t  matrixSize = Segment::maxWidth * Segment::maxHeight;
   const size_t  startIndx  = XY(topSegment.start, topSegment.startY);
   const size_t  stopIndx   = startIndx + length;
+  // if we are in live (mainSegmentOnly or override) mode and arlsDisableGammaCorrection is true we need to apply gamma to non-main segments
+  // (realtimeLock() will set gamma32Func to nullGamma32 so bus will not apply gamma correction)
+  // fix for wled#5661
+  const bool    applyGamma = realtimeMode                                                   // are we in realtime mode
+                          && arlsDisableGammaCorrection                                     // does setting prevent gamma to be applied on bus level
+                          && gammaCorrectCol                                                // do we even have gamma correction
+                          && (&topSegment != &_segments[_mainSegment] || realtimeOverride); // is this a non-main segment or we have override
   const unsigned progress  = topSegment.progress();
   const unsigned progInv   = 0xFFFFU - progress;
   const uint8_t  opacity   = topSegment.currentBri(); // returns transitioned opacity for style FADE
   const uint8_t  cct       = topSegment.currentCCT();
   const bool     hasWhite  = topSegment.hasWhite();
-  const unsigned orgBS     = blendingStyle;
-  if (width*height == 1) blendingStyle = BLEND_STYLE_FADE; // disable style for single pixel segments (use fade instead)
+  const unsigned orgTS     = transitionStyle;
+  if (width*height == 1) transitionStyle = TRANSITION_FADE; // disable style for single pixel segments (use fade instead)
 
+#ifndef WLED_DISABLE_2D
+  // zooming and rotation
+  const int speedAdjust = 10 * WLED_FPS / getTargetFps(); // adjust rotation speed based on target fps
+  auto RotateAndZoom = [](const CRGBA *srcPixels, CRGBA *destPixels, int midX, int midY, int cols, int rows, int shearAngleTimesTen, int zoomOffset, bool wrap, bool mirror) {
+    for (int i = 0; i < cols * rows; i++) destPixels[i] = CRGBA(0,0,0); // fill black
+
+    constexpr uint8_t Scale_Shift = 10;
+    constexpr int Fixed_Scale = (1 << Scale_Shift);
+    constexpr int RoundVal = (1 << (Scale_Shift - 1));
+    constexpr int zoomRange = (Fixed_Scale * 3) / 4;  // 768
+    int zoomScale = Fixed_Scale + (zoomOffset * zoomRange) / 8; // zoomOffset: -8 .. +7 -> zoomScale: 256 .. 1696
+    if (zoomScale <= 0) zoomScale = 1; // avoid divide-by-zero and negative zoom
+
+    const bool flip = (shearAngleTimesTen > 900 && shearAngleTimesTen < 2700); // Flip to avoid instability near 180°
+    if (flip) { shearAngleTimesTen = (shearAngleTimesTen + 1800); while (shearAngleTimesTen >= 3600) shearAngleTimesTen -= 3600; }
+
+    // Calculate shearX and shearY
+    const float angleRadians = radians(shearAngleTimesTen)*0.1f;
+    const int shearX = -tan_t(angleRadians / 2) * Fixed_Scale;
+    const int shearY =  sin_t(angleRadians)     * Fixed_Scale;
+
+    const int WRAP_PAD_X = cols << 5; // ×32
+    const int WRAP_PAD_Y = rows << 5; // Ensures wrap works with large negative coordinates when zoomed out
+
+    // Use inverse mapping: iterate destination pixels, find source coordinates
+    for (int destY = 0; destY < rows; destY++) {
+      for (int destX = 0; destX < cols; destX++) {
+        // Translate destination to origin
+        int dx = destX - midX;
+        int dy = destY - midY;
+
+        // Inverse shear transformations (reverse order)
+        int x1 = dx - ((shearX * dy + RoundVal) >> Scale_Shift);
+        int y0 = dy - ((shearY * x1 + RoundVal) >> Scale_Shift);
+        int x0 = x1 - ((shearX * y0 + RoundVal) >> Scale_Shift);
+
+        // Apply zoom to source coordinates
+        x0 = (x0 * Fixed_Scale) / zoomScale;
+        y0 = (y0 * Fixed_Scale) / zoomScale;
+
+        // Handle flip
+        int srcX = flip ? (midX - x0) : (midX + x0);
+        int srcY = flip ? (midY - y0) : (midY + y0);
+
+        // Bounds check or wrap
+        if (wrap) { // Wrap around
+          srcX = (srcX + WRAP_PAD_X); while (srcX >= cols) srcX -= cols; // modulo operation: srcX %= cols;
+          srcY = (srcY + WRAP_PAD_Y); while (srcY >= rows) srcY -= rows;
+          if (mirror) { // Wrap plus mirror
+            const int tileX = (srcX + WRAP_PAD_X) / cols;
+            const int tileY = (srcY + WRAP_PAD_Y) / rows;
+            // Flip on odd tiles
+            if (tileX & 1) srcX = cols - 1 - srcX;
+            if (tileY & 1) srcY = rows - 1 - srcY;
+          }
+        }
+        if ((unsigned)srcX >= (unsigned)cols || (unsigned)srcY >= (unsigned)rows) continue;
+
+        // Sample from source & write to destination
+        destPixels[destX + destY * cols] = srcPixels[srcX + srcY * cols];
+      }
+    }
+  };
+#endif
+
+#ifndef WLED_DISABLE_FASTPATH
+  // fast path (by @dedehai): handle the default case - no transitions, no grouping/spacing, no mirroring, no CCT
+  if (!topSegment.isInTransition() && topSegment.groupLength() == 1 && !topSegment.mirror && !topSegment.mirror_y) {
+  #ifndef WLED_DISABLE_2D
+    // 2D fast path
+    if (isMatrix && stopIndx <= matrixSize && !_pixelCCT) {
+      // support for segment zooming and rotation (relatively little impact if used)
+      CRGBA *_pixelsN = topSegment.getPixels();
+      if (topSegment.rotateSpeed != 8 || topSegment.zoomAmount != 8) {
+        _pixelsN = new CRGBA[width * height]; // be careful to delete[] later
+        if (topSegment.rotateSpeed != 8) {
+          int angle = topSegment._rotatedAngle;
+          angle += (topSegment.rotateSpeed-8) * speedAdjust;
+          while (angle < 0) angle += 3600;
+          while (angle >= 3600) angle -= 3600;
+          topSegment._rotatedAngle = angle;
+        } else {
+          topSegment._rotatedAngle = 0;
+        }
+        RotateAndZoom(topSegment.getPixels(), _pixelsN, width/2, height/2, width, height, topSegment._rotatedAngle, topSegment.zoomAmount - 8, topSegment.zoomWrap, topSegment.zoomMirror);
+      }
+      // adjust starting position and steps based on Reverse/Transpose
+      if (!topSegment.transpose) {
+        //DEBUGFX_PRINTLN(F("Fastpath 2D non-transposed."));
+        // Calculate pointer steps to avoid 'if' and 'XY()' inside loops
+        int x_inc = 1;
+        int y_inc = Segment::maxWidth;
+        size_t start_offset = startIndx;
+        if (topSegment.reverse)   { start_offset += (width - 1); x_inc = -x_inc; }
+        if (topSegment.reverse_y) { start_offset += (height - 1) * Segment::maxWidth; y_inc = -y_inc; }
+        for (int y = 0; y < height; y++) {
+          uint32_t* pRow = &_pixels[start_offset + y * y_inc];
+          const int y_width = y * width;
+          for (int x = 0; x < width; x++) {
+            uint32_t* p = pRow + x * x_inc;
+            CRGBA c_a = _pixelsN[x + y_width];
+            const unsigned o   = hasWhite ? opacity : (opacity * (c_a.a + 1)) >> 8; // combine segment opacity with pixel opacity (c_a.a is alpha channel)
+            const uint32_t c   = hasWhite ? c_a.color32 : c_a.color32 & 0xFFFFFF;
+            *p = color_blend(*p, blend(c, *p), o);
+          }
+        }
+      } else { // transposed
+        //DEBUGFX_PRINTLN(F("Fastpath 2D transposed."));
+        for (int y = 0; y < height; y++) {
+          const int px = topSegment.reverse ? (height - y - 1) : y;                 // source pixel: swap y into x, reverse if needed
+          for (int x = 0; x < width; x++) {
+            const int      py  = topSegment.reverse_y ? (width  - x - 1) : x;       // source pixel: swap x into y, reverse if needed
+            const CRGBA    c_a = _pixelsN[px + py * height];                        // height = virtual width
+            const unsigned o   = hasWhite ? opacity : (opacity * (c_a.a + 1)) >> 8; // combine segment opacity with pixel opacity (c_a.a is alpha channel)
+            const uint32_t c   = hasWhite ? c_a.color32 : c_a.color32 & 0xFFFFFF;
+            const size_t   idx = XY(topSegment.start + x, topSegment.startY + y);   // write logical (non swapped) pixel coordinate
+            _pixels[idx] = color_blend(_pixels[idx], blend(c, _pixels[idx]), o);
+          }
+        }
+      }
+      if (topSegment.rotateSpeed != 8 || topSegment.zoomAmount != 8) delete[] _pixelsN;
+      return;
+    } else
+  #endif
+    if (!isMatrix) {
+      // 1D fast path, include CCT as it is more common on 1D setups
+      int start = topSegment.start;
+      int off   = topSegment.offset;
+      for (int i = 0; i < length; i++) {
+        const CRGBA    c_a = topSegment.getPixelColorRaw(i);
+        const unsigned o   = hasWhite ? opacity : (opacity * (c_a.a + 1)) >> 8; // combine segment opacity with pixel opacity (c_a.a is alpha channel)
+        const uint32_t c   = hasWhite ? c_a.color32 : c_a.color32 & 0xFFFFFF;
+        int p = topSegment.reverse ? (length - i - 1) : i;
+        int idx = start + p + off;
+        if (idx >= topSegment.stop) idx -= length;
+        _pixels[idx] = color_blend(_pixels[idx], blend(c, _pixels[idx]), o);
+        if (_pixelCCT) _pixelCCT[idx] = cct;
+      }
+      return;
+    }
+  }
+#endif
+
+  // slow path: handle transitions, grouping/spacing, segments with clipping and CCT pixels
   Segment::setClippingRect(0, 0);             // disable clipping by default
 
-  const unsigned dw = (blendingStyle==BLEND_STYLE_OUTSIDE_IN ? progInv : progress) * width / 0xFFFFU + 1;
-  const unsigned dh = (blendingStyle==BLEND_STYLE_OUTSIDE_IN ? progInv : progress) * height / 0xFFFFU + 1;
-  switch (blendingStyle) {
-    case BLEND_STYLE_CIRCULAR_IN: // (must set entire segment, see isPixelXYClipped())
-    case BLEND_STYLE_CIRCULAR_OUT:// (must set entire segment, see isPixelXYClipped())
-    case BLEND_STYLE_FAIRY_DUST:  // fairy dust (must set entire segment, see isPixelXYClipped())
+  const unsigned dw = (transitionStyle == TRANSITION_OUTSIDE_IN ? progInv : progress) * width / 0xFFFFU + 1;
+  const unsigned dh = (transitionStyle == TRANSITION_OUTSIDE_IN ? progInv : progress) * height / 0xFFFFU + 1;
+  switch (transitionStyle) {
+    case TRANSITION_CIRCULAR_IN:  // (must set entire segment, see isPixelXYClipped())
+    case TRANSITION_CIRCULAR_OUT: // (must set entire segment, see isPixelXYClipped())
+    case TRANSITION_FAIRY_DUST:   // fairy dust (must set entire segment, see isPixelXYClipped())
       Segment::setClippingRect(0, width, 0, height);
       break;
-    case BLEND_STYLE_SWIPE_RIGHT: // left-to-right
-    case BLEND_STYLE_PUSH_RIGHT:  // left-to-right
+    case TRANSITION_SWIPE_RIGHT:  // left-to-right
+    case TRANSITION_PUSH_RIGHT:   // left-to-right
       Segment::setClippingRect(0, dw, 0, height);
       break;
-    case BLEND_STYLE_SWIPE_LEFT:  // right-to-left
-    case BLEND_STYLE_PUSH_LEFT:   // right-to-left
+    case TRANSITION_SWIPE_LEFT:   // right-to-left
+    case TRANSITION_PUSH_LEFT:    // right-to-left
       Segment::setClippingRect(width - dw, width, 0, height);
       break;
-    case BLEND_STYLE_OUTSIDE_IN:   // corners
+    case TRANSITION_OUTSIDE_IN:   // corners
       Segment::setClippingRect((width + dw)/2, (width - dw)/2, (height + dh)/2, (height - dh)/2); // inverted!!
       break;
-    case BLEND_STYLE_INSIDE_OUT:  // outward
+    case TRANSITION_INSIDE_OUT:   // outward
       Segment::setClippingRect((width - dw)/2, (width + dw)/2, (height - dh)/2, (height + dh)/2);
       break;
-    case BLEND_STYLE_SWIPE_DOWN:  // top-to-bottom (2D)
-    case BLEND_STYLE_PUSH_DOWN:   // top-to-bottom (2D)
+    case TRANSITION_SWIPE_DOWN:   // top-to-bottom (2D)
+    case TRANSITION_PUSH_DOWN:    // top-to-bottom (2D)
       Segment::setClippingRect(0, width, 0, dh);
       break;
-    case BLEND_STYLE_SWIPE_UP:    // bottom-to-top (2D)
-    case BLEND_STYLE_PUSH_UP:     // bottom-to-top (2D)
+    case TRANSITION_SWIPE_UP:     // bottom-to-top (2D)
+    case TRANSITION_PUSH_UP:      // bottom-to-top (2D)
       Segment::setClippingRect(0, width, height - dh, height);
       break;
-    case BLEND_STYLE_OPEN_H:      // horizontal-outward (2D) same look as INSIDE_OUT on 1D
+    case TRANSITION_OPEN_H:       // horizontal-outward (2D) same look as INSIDE_OUT on 1D
       Segment::setClippingRect((width - dw)/2, (width + dw)/2, 0, height);
       break;
-    case BLEND_STYLE_OPEN_V:      // vertical-outward (2D)
+    case TRANSITION_OPEN_V:       // vertical-outward (2D)
       Segment::setClippingRect(0, width, (height - dh)/2, (height + dh)/2);
       break;
-    case BLEND_STYLE_SWIPE_TL:    // TL-to-BR (2D)
-    case BLEND_STYLE_PUSH_TL:     // TL-to-BR (2D)
+    case TRANSITION_SWIPE_TL:     // TL-to-BR (2D)
+    case TRANSITION_PUSH_TL:      // TL-to-BR (2D)
       Segment::setClippingRect(0, dw, 0, dh);
       break;
-    case BLEND_STYLE_SWIPE_TR:    // TR-to-BL (2D)
-    case BLEND_STYLE_PUSH_TR:     // TR-to-BL (2D)
+    case TRANSITION_SWIPE_TR:     // TR-to-BL (2D)
+    case TRANSITION_PUSH_TR:      // TR-to-BL (2D)
       Segment::setClippingRect(width - dw, width, 0, dh);
       break;
-    case BLEND_STYLE_SWIPE_BR:    // BR-to-TL (2D)
-    case BLEND_STYLE_PUSH_BR:     // BR-to-TL (2D)
+    case TRANSITION_SWIPE_BR:     // BR-to-TL (2D)
+    case TRANSITION_PUSH_BR:      // BR-to-TL (2D)
       Segment::setClippingRect(width - dw, width, height - dh, height);
       break;
-    case BLEND_STYLE_SWIPE_BL:    // BL-to-TR (2D)
-    case BLEND_STYLE_PUSH_BL:     // BL-to-TR (2D)
+    case TRANSITION_SWIPE_BL:     // BL-to-TR (2D)
+    case TRANSITION_PUSH_BL:      // BL-to-TR (2D)
       Segment::setClippingRect(0, dw, height - dh, height);
       break;
   }
 
-  if (isMatrix && stopIndx <= matrixSize) {
+  const Segment *segO = topSegment.getOldSegment();
+
 #ifndef WLED_DISABLE_2D
+  if (isMatrix && stopIndx <= matrixSize) {
     const int nCols = topSegment.virtualWidth();
     const int nRows = topSegment.virtualHeight();
-    const Segment *segO = topSegment.getOldSegment();
     const int oCols = segO ? segO->virtualWidth() : nCols;
     const int oRows = segO ? segO->virtualHeight() : nRows;
 
+    // TODO: CCT would require same treatement as opacity (but is rare and hence not yet implemented)
     const auto setMirroredPixel = [&](int x, int y, uint32_t c, uint8_t o) {
       const int baseX = topSegment.start  + x;
       const int baseY = topSegment.startY + y;
@@ -1497,141 +1876,119 @@ void WS2812FX::blendSegment(const Segment &topSegment) const {
       }
     };
 
-    // zooming and rotation
-    auto RotateAndZoom = [](const CRGBA *srcPixels, CRGBA *destPixels, int midX, int midY, int cols, int rows, int shearAngle, int zoomOffset, bool wrap, bool mirror) {
-      for (int i = 0; i < cols * rows; i++) destPixels[i] = CRGBA(0,0,0); // fill black
-    
-      constexpr uint8_t Scale_Shift = 10;
-      constexpr int Fixed_Scale = (1 << Scale_Shift);
-      constexpr int RoundVal = (1 << (Scale_Shift - 1));
-      constexpr int zoomRange = (Fixed_Scale * 3) / 4;  // 768
-      int zoomScale = Fixed_Scale + (zoomOffset * zoomRange) / 8; // zoomOffset: -8 .. +7 -> zoomScale: 256 .. 1696
-      if (zoomScale <= 0) zoomScale = 1; // avoid divide-by-zero and negative zoom
-
-      const bool flip = (shearAngle > 90 && shearAngle < 270); // Flip to avoid instability near 180°
-      if (flip) { shearAngle = (shearAngle + 180); while (shearAngle >= 360) shearAngle -= 360; }
-
-      // Calculate shearX and shearY
-      const float angleRadians = radians(shearAngle);
-      const int shearX = -tan_t(angleRadians / 2) * Fixed_Scale;
-      const int shearY =  sin_t(angleRadians)     * Fixed_Scale;
-
-      const int WRAP_PAD_X = cols << 5; // ×32
-      const int WRAP_PAD_Y = rows << 5; // Ensures wrap works with large negative coordinates when zoomed out
-
-      // Use inverse mapping: iterate destination pixels, find source coordinates
-      for (int destY = 0; destY < rows; destY++) {
-        for (int destX = 0; destX < cols; destX++) {
-          // Translate destination to origin
-          int dx = destX - midX;
-          int dy = destY - midY;
-    
-          // Inverse shear transformations (reverse order)
-          int x1 = dx - ((shearX * dy + RoundVal) >> Scale_Shift);
-          int y0 = dy - ((shearY * x1 + RoundVal) >> Scale_Shift);
-          int x0 = x1 - ((shearX * y0 + RoundVal) >> Scale_Shift);
-    
-          // Apply zoom to source coordinates
-          x0 = (x0 * Fixed_Scale) / zoomScale;
-          y0 = (y0 * Fixed_Scale) / zoomScale;
-    
-          // Handle flip
-          int srcX = flip ? (midX - x0) : (midX + x0);
-          int srcY = flip ? (midY - y0) : (midY + y0);
-    
-          // Bounds check or wrap
-          if (wrap) { // Wrap around
-            srcX = (srcX + WRAP_PAD_X); while (srcX >= cols) srcX -= cols; // modulo operation: srcX %= cols;
-            srcY = (srcY + WRAP_PAD_Y); while (srcY >= rows) srcY -= rows;
-            if (mirror) { // Wrap plus mirror
-              const int tileX = (srcX + WRAP_PAD_X) / cols;
-              const int tileY = (srcY + WRAP_PAD_Y) / rows;
-              // Flip on odd tiles
-              if (tileX & 1) srcX = cols - 1 - srcX;
-              if (tileY & 1) srcY = rows - 1 - srcY;
-            }
-          }
-          if ((unsigned)srcX >= (unsigned)cols || (unsigned)srcY >= (unsigned)rows) continue;
-          
-          // Sample from source & write to destination
-          destPixels[destX + destY * cols] = srcPixels[srcX + srcY * cols];
-        }
-      }
-    };
-
-    const int speedAdjust = 5 * getTargetFps() / WLED_FPS; // adjust rotation speed based on target fps
     CRGBA *_pixelsN = topSegment.getPixels();
-    if (topSegment.rotateSpeed || topSegment.zoomAmount != 8) {
+    if (topSegment.rotateSpeed != 8 || topSegment.zoomAmount != 8) {
       _pixelsN = new CRGBA[nCols * nRows];
       const int midX = nCols / 2;
       const int midY = nRows / 2;
-      if (topSegment.rotateSpeed != 0) {
-        topSegment._rotatedAngle += topSegment.rotateSpeed;
-        while (topSegment._rotatedAngle > 3600) topSegment._rotatedAngle -= 3600;
+      if (topSegment.rotateSpeed != 8) {
+        int angle = topSegment._rotatedAngle;
+        angle += (topSegment.rotateSpeed-8) * speedAdjust;
+        while (angle < 0) angle += 3600;
+        while (angle >= 3600) angle -= 3600;
+        topSegment._rotatedAngle = angle;
       } else {
         topSegment._rotatedAngle = 0;
       }
-      RotateAndZoom(topSegment.getPixels(), _pixelsN, midX, midY, nCols, nRows, topSegment._rotatedAngle/speedAdjust, topSegment.zoomAmount - 8, topSegment.zoomWrap, topSegment.zoomMirror);
+      RotateAndZoom(topSegment.getPixels(), _pixelsN, midX, midY, nCols, nRows, topSegment._rotatedAngle, topSegment.zoomAmount - 8, topSegment.zoomWrap, topSegment.zoomMirror);
     }
     CRGBA *_pixelsO = topSegment.getPixels();
     if (segO) {
       _pixelsO = segO->getPixels();
-      if (segO->rotateSpeed || segO->zoomAmount != 8) {
+      if (segO->rotateSpeed != 8 || segO->zoomAmount != 8) {
         _pixelsO = new CRGBA[oCols * oRows];
         const int midX = oCols / 2;
         const int midY = oRows / 2;
-        if (segO->rotateSpeed != 0) {
-          segO->_rotatedAngle += segO->rotateSpeed;
-          while (segO->_rotatedAngle > 3600) segO->_rotatedAngle -= 3600;
+        if (segO->rotateSpeed != 8) {
+          int angle = segO->_rotatedAngle;
+          angle += (segO->rotateSpeed-8) * speedAdjust;
+          while (angle < 0) angle += 3600;
+          while (angle >= 3600) angle -= 3600;
+          segO->_rotatedAngle = angle;
         } else {
           segO->_rotatedAngle = 0;
         }
-        RotateAndZoom(segO->getPixels(), _pixelsO, midX, midY, oCols, oRows, segO->_rotatedAngle/speedAdjust, segO->zoomAmount - 8, segO->zoomWrap, segO->zoomMirror);
+        RotateAndZoom(segO->getPixels(), _pixelsO, midX, midY, oCols, oRows, segO->_rotatedAngle, segO->zoomAmount - 8, segO->zoomWrap, segO->zoomMirror);
       }
     }
 
     // if we blend using "push" style we need to "shift" canvas to left/right/up/down
-    int offsetX = (blendingStyle == BLEND_STYLE_PUSH_UP   || blendingStyle == BLEND_STYLE_PUSH_DOWN)  ? 0 : progInv * nCols / 0xFFFFU;
-    int offsetY = (blendingStyle == BLEND_STYLE_PUSH_LEFT || blendingStyle == BLEND_STYLE_PUSH_RIGHT) ? 0 : progInv * nRows / 0xFFFFU;
-    if (blendingStyle == BLEND_STYLE_PUSH_RIGHT) offsetX = nCols - offsetX;
-    if (blendingStyle == BLEND_STYLE_PUSH_UP)    offsetY = nRows - offsetY;
+    int offsetX = 0;
+    int offsetY = 0;
+    switch (transitionStyle) {
+      case TRANSITION_PUSH_LEFT:  offsetX = progInv  * nCols / 0xFFFFU; break;
+      case TRANSITION_PUSH_RIGHT: offsetX = progress * nCols / 0xFFFFU; break;
+      case TRANSITION_PUSH_UP:    offsetY = progInv  * nRows / 0xFFFFU; break;
+      case TRANSITION_PUSH_DOWN:  offsetY = progress * nRows / 0xFFFFU; break;
+    }
 
     // we only traverse new segment, not old one
     for (int r = 0; r < nRows; r++) for (int c = 0; c < nCols; c++) {
-      const bool clipped = topSegment.isPixelXYClipped(c, r);
-      // if segment is in transition and pixel is clipped take old segment's pixel and opacity
-      const Segment *seg = clipped && segO ? segO : &topSegment;  // pixel is never clipped for FADE
-      int vCols = seg == segO ? oCols : nCols;         // old segment may have different dimensions
-      int vRows = seg == segO ? oRows : nRows;         // old segment may have different dimensions
-      CRGBA *_pixelsR = seg == segO ? _pixelsO : _pixelsN;
-      int x = c;
-      int y = r;
-      // if we blend using "push" style we need to "shift" canvas to left/right/up/down
-      if (offsetX != 0) { x = (x + offsetX); while (x >= nCols) x -= nCols; }
-      if (offsetY != 0) { y = (y + offsetY); while (y >= nRows) y -= nRows; }
-      CRGBA c_a = BLACK;
-      if (x < vCols && y < vRows) c_a = _pixelsR[x + y*vCols]; // will get clipped pixel from old segment or unclipped pixel from new segment
-      if (segO && blendingStyle == BLEND_STYLE_FADE
-        && (topSegment.mode != segO->mode || (segO->name != topSegment.name && segO->name && topSegment.name && strncmp(segO->name, topSegment.name, WLED_MAX_SEGNAME_LEN) != 0))
-        && x < oCols && y < oRows) {
-        // we need to blend old segment using fade as pixels are not clipped
-        c_a.nblend(_pixelsO[x + y*oCols], (uint16_t)progInv);
-      } else if (blendingStyle != BLEND_STYLE_FADE) {
+      int x = c;            // temporary coordinates (used for "push" transitions and grouping)
+      int y = r;            // temporary coordinates (used for "push" transitions and grouping)
+      CRGBA c_a(0,0,0,0);   // source pixel (transparent black)
+      unsigned o = opacity; // source opacity/brightness
+
+      // get destination pixel data
+      if (transitionStyle == TRANSITION_FADE) {
+        c_a = _pixelsN[x + y*nCols];
+        if (segO && x < oCols && y < oRows &&
+            (topSegment.mode != segO->mode || (segO->name != topSegment.name && segO->name && topSegment.name && strncmp(segO->name, topSegment.name, WLED_MAX_SEGNAME_LEN) != 0))
+           ) {
+          // we need to blend old segment using fade as pixels are not clipped
+          CRGBA c_b = x < oCols && y < oRows ? _pixelsO[x + y*oCols] : BLACK;
+          // workaround for global On/Off transition (prevent segment flashing with previous color)
+          // (bri != briT) && !bri => from On to Off
+          // (bri != briT) &&  bri => from Off to On
+          if ((briOld == 0 || bri == 0)) {
+            if (bri != briT && !bri) c_a.color32 = BLACK;
+            if (bri != briT &&  bri) c_b.color32 = BLACK;
+          }
+          c_a.nblend(c_b, (uint16_t)progInv);
+        }
+      } else {
+        // clipped pixels contain previous values (color, brightness, palette and segment's pixels if mode was changed)
+        const bool clipped = topSegment.isPixelXYClipped(c, r);
         // if we have global brightness change (not On/Off change) we will ignore transition style and just fade brightness (see led.cpp)
-        // workaround for On/Off transition
-        // (bri != briT) && !bri => from On to Off
-        // (bri != briT) &&  bri => from Off to On
-        if ((briOld == 0 || bri == 0) && ((!clipped && (bri != briT) && !bri) || (clipped && (bri != briT) && bri))) c_a = BLACK;
+        // what follows is workaround for On/Off transition (briOld == 0 || bri == 0)
+        if (!((briOld == 0 || bri == 0) && !(clipped ^ (bool)bri))) {
+          // select source pixel intelligently either from new segment (unclipped) or old segment (clipped) in a sigle pass
+          CRGBA *_pixelsR;
+          int vCols;              // old segment may have different grouping or spacing or mapping
+          int vRows;              // old segment may have different grouping or spacing or mapping
+          // if segment is in transition and pixel is clipped take old segment's pixel and opacity
+          // for clipped pixels use old segment's opacity (allow segment on/off/brightness transitions)
+          if (clipped && segO) {
+            o = segO->on ? segO->opacity : 0; // old segment is never in transition (_t == nullptr) so no need for currentBri()
+            //cct = segO->cct;    // TODO: CCT would require same treatement as opacity
+            _pixelsR = _pixelsO;
+            vCols = oCols;
+            vRows = oRows;
+          } else {
+            _pixelsR = _pixelsN;
+            vCols = nCols;
+            vRows = nRows;
+          }
+          // if we blend using "push" style we need to "shift" canvas to left/right/up/down
+          if ((transitionStyle & TRANSITION_PUSH_MASK)) {
+            x = (x + vCols - offsetX) % vCols;
+            y = (y + vRows - offsetY) % vRows;
+          }
+          // safety check needed as old and new segment may have different goruping/spacing/mapping
+          if (x < vCols && y < vRows) c_a = _pixelsR[x + y*vCols];
+        }
       }
+
       // map it into frame buffer
-      x = c;  // restore coordiates if we were PUSHing
+      x = c;  // restore coordinates if we were PUSHing
       y = r;
       if (topSegment.reverse  ) x = nCols - x - 1;
       if (topSegment.reverse_y) y = nRows - y - 1;
       if (topSegment.transpose) std::swap(x,y); // swap X & Y if segment transposed
       // c_a is lacking white channel, we will try to add it back for Solid/Static effect where it is most likely missing
       uint32_t ct = hasWhite ? c_a.color32 : c_a.color32 & 0xFFFFFF;
-      uint8_t  o  = hasWhite ? opacity : ((unsigned)opacity * (c_a.a + 1)) >> 8; // combine segment opacity with pixel opacity (c_a.a is alpha channel)
+      o  = hasWhite ? o : (o * (c_a.a + 1)) >> 8; // combine segment opacity with pixel opacity (c_a.a is alpha channel)
+      if (applyGamma) ct = NeoGammaWLEDMethod::Correct32(ct); // gamma32Func is nullGamma32() so we must use regular gamma function
       // expand pixel
       const unsigned groupLen = topSegment.groupLength();
       if (groupLen == 1) {
@@ -1650,14 +2007,15 @@ void WS2812FX::blendSegment(const Segment &topSegment) const {
       }
     }
     // clean up
-    if (topSegment.rotateSpeed || topSegment.zoomAmount != 8) delete[] _pixelsN;
-    if (segO && (segO->rotateSpeed || segO->zoomAmount != 8)) delete[] _pixelsO;
+    if (topSegment.rotateSpeed != 8 || topSegment.zoomAmount != 8) delete[] _pixelsN;
+    if (segO && (segO->rotateSpeed != 8 || segO->zoomAmount != 8)) delete[] _pixelsO;
+  } else
 #endif
-  } else {
+  {
     const int nLen = topSegment.virtualLength();
-    const Segment *segO = topSegment.getOldSegment();
     const int oLen = segO ? segO->virtualLength() : nLen;
 
+    // TODO: CCT would require same treatement as opacity (but is rare and hence not yet implemented)
     const auto setMirroredPixel = [&](int i, uint32_t c, uint8_t o) {
       int indx = topSegment.start + i;
       // Apply mirroring
@@ -1675,32 +2033,57 @@ void WS2812FX::blendSegment(const Segment &topSegment) const {
     };
 
     // if we blend using "push" style we need to "shift" canvas to left/right/
-    unsigned offsetI = progInv * nLen / 0xFFFFU;
+    int offsetI = 0;
+    switch (transitionStyle) {
+      case TRANSITION_PUSH_RIGHT: offsetI = progInv  * nLen / 0xFFFFU; break;
+      case TRANSITION_PUSH_LEFT:  offsetI = progress * nLen / 0xFFFFU; break;
+    }
 
     for (int k = 0; k < nLen; k++) {
-      const bool clipped = topSegment.isPixelClipped(k);
-      // if segment is in transition and pixel is clipped take old segment's pixel and opacity
-      const Segment *seg = clipped && segO ? segO : &topSegment;  // pixel is never clipped for FADE
-      const int vLen = seg == segO ? oLen : nLen;
-      int i = k;
-      // if we blend using "push" style we need to "shift" canvas to left or right
-      switch (blendingStyle) {
-        case BLEND_STYLE_PUSH_RIGHT: i = (i + offsetI);        break;
-        case BLEND_STYLE_PUSH_LEFT:  i = (i - offsetI + nLen); break;
-      }
-      while (i >= nLen) i -= nLen;
-      CRGBA c_a = BLACK;
-      if (i < vLen) c_a = seg->getPixelColorRaw(i); // will get clipped pixel from old segment or unclipped pixel from new segment
-      if (segO && blendingStyle == BLEND_STYLE_FADE && topSegment.mode != segO->mode && i < oLen) {
-        // we need to blend old segment using fade as pixels are not clipped
-        c_a.nblend(segO->getPixelColorRaw(i), (uint16_t)progInv);
-      } else if (blendingStyle != BLEND_STYLE_FADE) {
+      int i = k;            // temporary index (used for "push" transitions and grouping)
+      CRGBA c_a(0,0,0,0);   // source pixel (transparent black)
+      unsigned o = opacity; // source opacity/brightness
+
+      // get destination pixel data
+      if (transitionStyle == TRANSITION_FADE) {
+        c_a = topSegment.getPixelColorRaw(i);
+        if (segO && topSegment.mode != segO->mode && i < oLen) {
+          // we need to blend old segment using fade as pixels are not clipped
+          CRGBA c_b = segO->getPixelColorRaw(i);
+          // workaround for global On/Off transition (prevent segment flashing with previous color)
+          // (bri != briT) && !bri => from On to Off
+          // (bri != briT) &&  bri => from Off to On
+          if ((briOld == 0 || bri == 0)) {
+            if (bri != briT && !bri) c_a.color32 = BLACK;
+            if (bri != briT &&  bri) c_b.color32 = BLACK;
+          }
+          c_a.nblend(c_b, (uint16_t)progInv);
+        }
+      } else {
+        // clipped pixels contain previous values (color, brightness, palette and segment's pixels if mode was changed)
+        const bool clipped = topSegment.isPixelClipped(k);
         // if we have global brightness change (not On/Off change) we will ignore transition style and just fade brightness (see led.cpp)
-        // workaround for On/Off transition
-        // (bri != briT) && !bri => from On to Off
-        // (bri != briT) &&  bri => from Off to On
-        if ((briOld == 0 || bri == 0) && ((!clipped && (bri != briT) && !bri) || (clipped && (bri != briT) && bri))) c_a = BLACK;
+        // what follows is a workaround for On/Off transition (briOld == 0 || bri == 0)
+        if (!((briOld == 0 || bri == 0) && !(clipped ^ (bool)bri))) {
+          // if segment is in transition and pixel is clipped take old segment's pixel and opacity
+          const Segment *seg;
+          int vLen;
+          if (clipped && segO) {
+            o = segO->on ? segO->opacity : 0; // old segment is never in transition (_t == nullptr) so no need for currentBri()
+            //cct = segO->cct;  // TODO: CCT would require same treatement as opacity
+            vLen = oLen;
+            seg = segO;
+          } else {
+            vLen = nLen;
+            seg = &topSegment;
+          }
+          // if we blend using "push" style we need to "shift" source canvas to left or right
+          if ((transitionStyle & TRANSITION_PUSH_MASK)) i = (i + vLen - offsetI) % vLen;
+          // get clipped pixel from old segment or unclipped pixel from new segment
+          if (i < vLen) c_a = seg->getPixelColorRaw(i);
+        }
       }
+
       // map into frame buffer
       i = k; // restore index if we were PUSHing
       if (topSegment.reverse) i = nLen - i - 1; // is segment reversed?
@@ -1708,14 +2091,15 @@ void WS2812FX::blendSegment(const Segment &topSegment) const {
       i *= topSegment.groupLength();
       // c_a is lacking white channel, we will try to add it back for Solid/Static effect where it is most likely missing
       uint32_t c = hasWhite ? c_a.color32 : c_a.color32 & 0xFFFFFF;
-      uint8_t  o = hasWhite ? opacity : ((unsigned)opacity * (c_a.a + 1)) >> 8; // combine segment opacity with pixel opacity (c_a.a is alpha channel)
+      o = hasWhite ? o : (o * (c_a.a + 1)) >> 8; // combine segment opacity with pixel opacity (c_a.a is alpha channel)
       // set all the pixels in the group
       const int maxI = std::min(i + topSegment.grouping, length); // make sure to not go beyond physical length
+      if (applyGamma) c = NeoGammaWLEDMethod::Correct32(c); // gamma32Func is nullGama32() so we must use regular gamma function
       while (i < maxI) setMirroredPixel(i++, c, o);
     }
   }
 
-  blendingStyle = orgBS;
+  transitionStyle = orgTS;
   Segment::setClippingRect(0, 0);             // disable clipping for overlays
 }
 
@@ -1725,53 +2109,58 @@ void WS2812FX::calcMilliAmpsAvg() {
 }
 
 void WS2812FX::show() {
-  if (!_pixels) return; // no pixels allocated, nothing to show
+  if (!_pixels || isUpdating()) return; // no pixels allocated, nothing to show or data is still being sent to LEDs
 
   unsigned long showNow = millis();
   size_t diff = showNow - _lastShow;
 
+  bool bufferLess = false;
+  for (const Segment &seg : _segments) if (seg.getPixels() == nullptr) { bufferLess = true; break; }
+
   size_t totalLen = getLengthTotal();
+  #if defined(BOARD_HAS_PSRAM) && (defined(CONFIG_IDF_TARGET_ESP32S2)|| defined(CONFIG_IDF_TARGET_ESP32S3))
+  preload_psram_buffer(_pixels, totalLen * sizeof(uint32_t));
+  #endif
   // WARNING: as WLED doesn't handle CCT on pixel level but on Segment level instead
   // we need to keep track of each pixel's CCT when blending segments (if CCT is present)
   // and then set appropriate CCT from that pixel during paint (see below).
+  uint8_t *pixelCCT = nullptr;
   if ((hasCCTBus() || correctWB) && !cctFromRgb)
-    _pixelCCT = static_cast<uint8_t*>(allocate_buffer(totalLen * sizeof(uint8_t), BFRALLOC_PREFER_PSRAM)); // allocate CCT buffer if necessary
-  if (_pixelCCT) memset(_pixelCCT, 127, totalLen); // set neutral (50:50) CCT
+    pixelCCT = static_cast<uint8_t*>(d_malloc(totalLen * sizeof(uint8_t))); // allocate CCT buffer if necessary
+  if (pixelCCT) memset(pixelCCT, 127, totalLen); // set neutral (50:50) CCT
 
-  if (realtimeMode == REALTIME_MODE_INACTIVE || useMainSegmentOnly || realtimeOverride > REALTIME_OVERRIDE_NONE) {
-    // clear frame buffer
-    for (size_t i = 0; i < totalLen; i++) _pixels[i] = BLACK; // memset(_pixels, 0, sizeof(uint32_t) * getLengthTotal());
+  // if we are in live mode we don't do segment blending unless useMainSegmentOnly is on or override is on
+  if (realtimeMode == REALTIME_MODE_INACTIVE || useMainSegmentOnly || realtimeOverride) {
+    // clear frame buffer (if not it will allow strange result if topmost segment doesn't use Top/Default blend mode)
+    if (!bufferLess) for (size_t i = 0; i < totalLen; i++) _pixels[i] = BLACK; // memset(_pixels, 0, sizeof(uint32_t) * getLengthTotal());
     // blend all segments into (cleared) buffer
-    for (Segment &seg : _segments) if (seg.isActive() && (seg.on || seg.isInTransition())) {
-      blendSegment(seg);              // blend segment's buffer into frame buffer
+    for (Segment &seg : _segments) if (seg.getPixels() != nullptr && seg.isActive() && (seg.on || seg.isInTransition())) {
+      blendSegment(seg, pixelCCT);              // blend segment's buffer into frame buffer
     }
   }
 
   // avoid race condition, capture _callback value
   show_callback callback = _callback;
-  if (callback) callback(); // will call strip.setPixelColor or strip.setRealtimePixelColor
+  if (callback) callback(); // should call strip.setPixelColor
 
   // paint actuall pixels
   int oldCCT = Bus::getCCT(); // store original CCT value (since it is global)
-  // using lambda functionn moves if statement out of loop
-  // this is used to apply gamma correction if enabled and not disabled in realtime mode
-  auto applyGamma = gammaCorrectCol && !(realtimeMode && arlsDisableGammaCorrection) ? [](uint32_t c){return gamma32(c);} : [](uint32_t c){return c;}; // use gamma correction if not disabled
   // when cctFromRgb is true we implicitly calculate WW and CW from RGB values (cct==-1)
   if (cctFromRgb) BusManager::setSegmentCCT(-1);
   for (size_t i = 0; i < totalLen; i++) {
     // when correctWB is true setSegmentCCT() will convert CCT into K with which we can then
     // correct/adjust RGB value according to desired CCT value, it will still affect actual WW/CW ratio
-    if (_pixelCCT) { // cctFromRgb already exluded at allocation
-      if (i == 0 || _pixelCCT[i-1] != _pixelCCT[i]) BusManager::setSegmentCCT(_pixelCCT[i], correctWB);
+    if (pixelCCT) { // cctFromRgb already exluded at allocation
+      if (i == 0 || pixelCCT[i-1] != pixelCCT[i]) BusManager::setSegmentCCT(pixelCCT[i], correctWB);
     }
     // WARNING: BusDigital::setPixelColor() will pre-calculate sum of all channels for per-output ABL
     // this means we cannot modify bus pixel values after this point and need to call BusManager::show() immediately after this loop
-    BusManager::setPixelColor(getMappedPixelIndex(i), applyGamma(_pixels[i]));
+    BusManager::setPixelColor(getMappedPixelIndex(i), _pixels[i]); // gamma has been moved to BusManager to get around incorrect application before ABL kicks in
   }
   Bus::setCCT(oldCCT);  // restore old CCT for ABL adjustments
 
-  p_free(_pixelCCT);
-  _pixelCCT = nullptr;
+  d_free(pixelCCT);
+  pixelCCT = nullptr;
 
   // some buses send asynchronously and this method will return before
   // all of the data has been sent.
@@ -1792,27 +2181,16 @@ uint16_t WS2812FX::getMappedPixelIndex(uint16_t index) const {
   return index;
 };
 
-void WS2812FX::setRealtimePixelColor(unsigned i, uint32_t c) {
-  if (useMainSegmentOnly) {
-    const Segment &seg = getMainSegment();
-    if (seg.isActive() && i < seg.length()) seg.setPixelColorRaw(i, c);
-  } else {
-    setPixelColor(i, c);
-  }
-}
-
 // reset all segments
 void WS2812FX::restartRuntime() {
-  suspend();
-  waitForIt();
+  suspend().waitForIt();
   for (Segment &seg : _segments) seg.markForReset().resetIfRequired();
   resume();
 }
 
 // start or stop transition for all segments
 void WS2812FX::setTransitionMode(bool t) {
-  suspend();
-  waitForIt();
+  suspend().waitForIt();
   for (Segment &seg : _segments) seg.startTransition(t ? _transitionDur : 0);
   resume();
 }
@@ -1849,47 +2227,45 @@ void WS2812FX::setBrightness(uint8_t b, bool direct) {
   if (gammaCorrectBri) b = gamma8(b);
   if (_brightness == b) return;
   _brightness = b;
-  if (_brightness == 0) { //unfreeze all segments on power off
-    for (const Segment &seg : _segments) seg.freeze = false; // freeze is mutable
-  }
-  BusManager::setBrightness(scaledBri(b));
+  BusManager::setBrightness(b);
   if (!direct) {
-    unsigned long t = millis();
-    if (_segments[0].next_time > t + 22 && t - _lastShow > MIN_SHOW_DELAY) trigger(); //apply brightness change immediately if no refresh soon
+    if (millis() - _lastShow > MIN_SHOW_DELAY) trigger(); //apply brightness change immediately if no refresh soon
   }
 }
 
-typedef struct {
+struct SegmentUpdate {
   uint8_t  id;      // segment id
-  uint16_t start;   // segment start
-  uint16_t stop;    // segment stop
-  uint8_t  grp;     // grouping
-  uint8_t  spc;     // spacing
-  uint16_t off;     // offset/phase
-  uint16_t startY;  // start Y (for 2D segments)
-  uint16_t stopY;   // stop Y (for 2D segments)
-  uint8_t  m12;     // 1D -> 2D mapping
-} SegmentGeometryUpdate;
-static std::vector<SegmentGeometryUpdate> segUpdates;
+  Segment::Parameters p;
+  SegmentUpdate(uint8_t i, Segment::Parameters &par) : id(i), p(std::move(par)) { DEBUGFX_PRINTF_P(PSTR("Created segment %d parameters.\n"), (int)id); }
+  #ifdef WLED_DEBUG_FX
+  ~SegmentUpdate() { DEBUGFX_PRINTF_P(PSTR("Destroyed segment %d parameters.\n"), (int)id); }
+  #endif
+};
+static std::forward_list<SegmentUpdate> segUpdates;
 
-void WS2812FX::addSegmentGeometryUpdate(uint8_t id, uint16_t sStart, uint16_t sStop, uint8_t grp, uint8_t spc, uint16_t ofs, uint16_t sStartY, uint16_t sStopY, uint8_t m12) {
+void WS2812FX::addSegmentUpdate(uint8_t id, Segment::Parameters &par) {
   if (id >= _segments.size()) return; // invalid segment id
-  segUpdates.push_back({id, sStart, sStop, grp, spc, ofs, sStartY, sStopY, m12});
+  segUpdates.emplace_front(id, par);
+  //DEBUGFX_PRINTF_P(PSTR("Stored segment %d parameters (%u).\n"), (int)id, segUpdates.size());
 }
 
-void WS2812FX::applySegmentGeometryUpdates() {
-  if (segUpdates.size() == 0) return; // nothing to update
-  for (auto upd: segUpdates) {
+void WS2812FX::applySegmentUpdates() {
+  if (isServicing() || segUpdates.empty()) return; // nothing to update or wait for service() to finish
+  DEBUGFX_PRINTLN(F("Applying segment parameters."));
+  // change order of parameters if desired
+  segUpdates.reverse(); // since members were added "in front"
+  //segUpdates.sort([](const SegmentUpdate &t1, const SegmentUpdate &t2) { return t1.id < t2.id; }); // sort them in increasing order by id
+  for (const auto &upd: segUpdates) {
+    DEBUGFX_PRINTF_P(PSTR("- Segment %d.\n"), (int)upd.id);
     if (upd.id >= _segments.size()) continue; // invalid segment id
     Segment &seg = _segments[upd.id];
-    seg.setGeometry(upd.start, upd.stop, upd.grp, upd.spc, upd.off, upd.startY, upd.stopY, upd.m12);
-    seg.refreshLightCapabilities(); // fix for #3403
-    if (seg.reset && seg.stop == 0) {
+    seg.apply(upd.p);
+    if (seg.stop == 0) {
       if (upd.id == getMainSegmentId()) setMainSegmentId(getFirstSelectedSegId());
     }
   }
+  stateChanged = true;
   segUpdates.clear();         // clear updates for next time
-  segUpdates.shrink_to_fit(); // free memory
   interfaceUpdateCallMode = CALL_MODE_WS_SEND; // schedule WS update (to inform UI)
 }
 
@@ -1966,7 +2342,7 @@ Segment& WS2812FX::getSegment(unsigned id) {
 // loop() context
 void WS2812FX::resetSegments() {
   if (isServicing()) return;
-  _segments.clear();          // destructs all Segment as part of clearing
+  _segments.clear();          // destructs all Segment as part of clearing (including transitions)
   _segments.emplace_back(0, isMatrix ? Segment::maxWidth : _length, 0, isMatrix ? Segment::maxHeight : 1);
   _segments.shrink_to_fit();  // just in case ...
   _mainSegment = 0;
@@ -1974,6 +2350,10 @@ void WS2812FX::resetSegments() {
 
 void WS2812FX::makeAutoSegments(bool forceReset) {
   if (isServicing()) return;
+
+  // restart runtime so that every effect starts from beginning
+  //for (Segment &seg : _segments) seg.markForReset().resetIfRequired();
+
   if (autoSegments) { //make one segment per bus
     unsigned segStarts[MAX_NUM_SEGMENTS] = {0};
     unsigned segStops [MAX_NUM_SEGMENTS] = {0};
@@ -2012,7 +2392,7 @@ void WS2812FX::makeAutoSegments(bool forceReset) {
       s++;
     }
 
-    _segments.clear();
+    _segments.clear();    // calls destructor for each segment (which will also destroy transition)
     _segments.reserve(s); // prevent reallocations
     // there is always at least one segment (but we need to differentiate between 1D and 2D)
     #ifndef WLED_DISABLE_2D
@@ -2033,7 +2413,7 @@ void WS2812FX::makeAutoSegments(bool forceReset) {
     else if (getActiveSegmentsNum() == 1) {
       size_t i = getLastActiveSegmentId();
       #ifndef WLED_DISABLE_2D
-      _segments[i].setGeometry(0, Segment::maxWidth, 1, 0, 0xFFFF, 0, Segment::maxHeight);
+      _segments[i].setGeometry(0, Segment::maxWidth, 1, 0, 0, 0, Segment::maxHeight);
       #else
       _segments[i].setGeometry(0, _length);
       #endif
@@ -2050,19 +2430,21 @@ void WS2812FX::fixInvalidSegments() {
   for (size_t i = getSegmentsNum()-1; i > 0; i--) {
     if (isMatrix) {
     #ifndef WLED_DISABLE_2D
+      uint16_t stop = _segments[i].stop, stopY = _segments[i].stopY; // save old values for comparison
       if (_segments[i].start >= Segment::maxWidth * Segment::maxHeight) {
         // 1D segment at the end of matrix
         if (_segments[i].start >= _length || _segments[i].startY > 0 || _segments[i].stopY > 1) { _segments.erase(_segments.begin()+i); continue; }
-        if (_segments[i].stop  >  _length) _segments[i].stop = _length;
+        if (_segments[i].stop  >  _length) { _segments[i].stop = _length; _segments[i].reallocatePixelBuffer(); }
         continue;
       }
       if (_segments[i].start >= Segment::maxWidth || _segments[i].startY >= Segment::maxHeight) { _segments.erase(_segments.begin()+i); continue; }
       if (_segments[i].stop  >  Segment::maxWidth)  _segments[i].stop  = Segment::maxWidth;
       if (_segments[i].stopY >  Segment::maxHeight) _segments[i].stopY = Segment::maxHeight;
+      if (stop != _segments[i].stop || stopY != _segments[i].stopY) _segments[i].reallocatePixelBuffer();
     #endif
     } else {
       if (_segments[i].start >= _length) { _segments.erase(_segments.begin()+i); continue; }
-      if (_segments[i].stop  >  _length) _segments[i].stop = _length;
+      if (_segments[i].stop  >  _length) { _segments[i].stop = _length; _segments[i].reallocatePixelBuffer(); }
     }
   }
   // if any segments were deleted free memory
@@ -2108,7 +2490,7 @@ void WS2812FX::printSize() {
 
 // load custom mapping table from JSON file (called from finalizeInit() or deserializeState())
 // if this is a matrix set-up and default ledmap.json file does not exist, create mapping table using setUpMatrix() from panel information
-// WARNING: effect drawing has to be suspended (strip.suspend()) or must be called from loop() context
+// WARNING: loading 2D ledmap may change "strip" geometry (length) so it may require rebuilding of pixels array (done externally)
 bool WS2812FX::deserializeMap(unsigned n) {
   char fileName[32];
   strcpy_P(fileName, PSTR("/ledmap"));
@@ -2117,75 +2499,111 @@ bool WS2812FX::deserializeMap(unsigned n) {
   bool isFile = WLED_FS.exists(fileName);
 
   customMappingSize = 0; // prevent use of mapping if anything goes wrong
+  d_free(customMappingTable);
+  customMappingTable = nullptr;
   currentLedmap = 0;
+  if (!isMatrix && Segment::maxHeight != 1) {
+    // reset max segment dimensions (force 1D)
+    Segment::maxWidth = _length;
+    Segment::maxHeight = 1;
+  }
+
   if (n == 0 || isFile) interfaceUpdateCallMode = CALL_MODE_WS_SEND; // schedule WS update (to inform UI)
 
-  if (!isFile && n==0 && isMatrix) {
-    // 2D panel support creates its own ledmap (on the fly) if a ledmap.json does not exist
-    setUpMatrix();
+  if (!isFile) {
+    #ifndef WLED_DISABLE_2D
+    if (n==0 && isMatrix) {
+      // 2D panel support creates its own ledmap (on the fly) if a ledmap.json does not exist
+      return setUpMatrix();
+    }
+    #endif
     return false;
   }
 
-  if (!isFile || !requestJSONBufferLock(7)) return false;
+  // before accessing file system wait for buses to become idle
+  BusManager::waitForIdle();
 
-  StaticJsonDocument<64> filter;
-  filter[F("width")]  = true;
-  filter[F("height")] = true;
-  if (!readObjectFromFile(fileName, nullptr, pDoc, &filter)) {
-    DEBUG_PRINTF_P(PSTR("ERROR Invalid ledmap in %s\n"), fileName);
-    releaseJSONBufferLock();
-    return false; // if file does not load properly then exit
-  } else
-    DEBUG_PRINTF_P(PSTR("Reading LED map from %s\n"), fileName);
+  File f = WLED_FS.open(fileName, "r");
+  if (!f) {
+    DEBUG_PRINTF_P(PSTR("ledmap %s failed to open.\n"), fileName);
+    return false;
+  }
 
   #ifndef WLED_DISABLE_2D
-  // if we are loading default ledmap (at boot) set matrix width and height from the ledmap (compatible with WLED MM ledmaps)
-  JsonObject root = pDoc->as<JsonObject>();
-  if (n == 0 && (!root[F("width")].isNull() || !root[F("height")].isNull())) {
-    Segment::maxWidth  = min(max(root[F("width")].as<int>(), 1), 255);
-    Segment::maxHeight = min(max(root[F("height")].as<int>(), 1), 255);
-    isMatrix = true;
+  if (n == 0) {
+    StaticJsonDocument<64> filter;
+    StaticJsonDocument<256> doc;
+    filter[F("width")]  = true;
+    filter[F("height")] = true;
+    ReadBufferingStream bufferedFile(f, 256);
+    if (deserializeJson(doc, bufferedFile, DeserializationOption::Filter(filter)) == DeserializationError::Ok) {
+      // if we are loading default ledmap (at boot) set matrix width and height from the ledmap (compatible with WLED MM ledmaps)
+      JsonObject root = doc.as<JsonObject>();
+      if (!root[F("width")].isNull() || !root[F("height")].isNull()) {
+        Segment::maxWidth  = min(max(root[F("width")].as<int>(), 1), 255);
+        Segment::maxHeight = min(max(root[F("height")].as<int>(), 1), 255);
+        isMatrix = true;
+        DEBUG_PRINTF_P(PSTR("2D Ledmap: %d,%d\n"), (int)Segment::maxWidth, (int)Segment::maxHeight);
+      } else {
+        isMatrix = false;
+        DEBUG_PRINTLN(F("Not a 2D ledmap."));
+      }
+    }
   }
   #endif
 
-  p_free(customMappingTable);
-  customMappingTable = static_cast<uint16_t*>(p_malloc(sizeof(uint16_t)*getLengthTotal()));
+  f.seek(0);
+  // look for "map":[ (which may include spaces/newlines in between tokens)
+  if (!f.find("\"map\"") || !f.find(':') || !f.find('[')) { // stops after the "map":[
+    DEBUG_PRINTF_P(PSTR("ERROR Invalid ledmap in %s: no map found\n"), fileName);
+    f.close();
+    return false;
+  }
 
+  customMappingTable = static_cast<uint16_t*>(allocate_buffer(sizeof(uint16_t)*getLengthTotal(), BFRALLOC_PREFER_PSRAM));
   if (customMappingTable) {
+    DEBUG_PRINTF_P(PSTR("ledmap allocated: %uB @ %p\n"), sizeof(uint16_t)*getLengthTotal(), customMappingTable);
     // initialize mapping table with invalid entries (2D part)
     size_t minMappingSize = min(Segment::maxWidth * Segment::maxHeight, (int)getLengthTotal());
     for (size_t i = 0; i < minMappingSize; i++) customMappingTable[i] = isMatrix ? 0xFFFF : i;
     // pre-fill with direct mapping (1D part)
     for (size_t i = minMappingSize; i < getLengthTotal(); i++) customMappingTable[i] = i;
 
-    DEBUG_PRINTF_P(PSTR("ledmap allocated: %uB @ %p\n"), sizeof(uint16_t)*getLengthTotal(), customMappingTable);
-    File f = WLED_FS.open(fileName, "r");
-    // look for "map":[ (which may include spaces/newlines in between tokens)
-    if (!f.find("\"map\"") || !f.find(':') || !f.find('[')) { // stops after the "map":[
-      DEBUG_PRINTF_P(PSTR("ERROR Invalid ledmap in %s: no map found\n"), fileName);
-      p_free(customMappingTable);
-      customMappingTable = nullptr;
-      f.close();
-      releaseJSONBufferLock();
-      return false;
-    }
+    size_t arrPos = f.position();  // remember position after "map":[
 
+    #ifdef WLED_DEBUG
+    // count ledmap entries (treat sparse ledmaps as well; each subarray [x,y] counts as one entry)
+    // NOTE: currently unnecessary (but useful for debugging)
+    char token[32]; strcpy_P(token, PSTR(" \n\r\t,[]-0123456789")); // parsing tokens
+    size_t entries = 0;
+    size_t in = 0;  // subarray depth
+    while (f.available()) {
+      char c = f.read();
+      if (strchr(token, c) == nullptr) break; // invalid character, stop
+      if (c == '[') in++;                     // enter inner array
+      if (c == ']') {
+        if (in > 0) in--;                     // exit inner array
+        else { entries++; break; }            // we reached the end of outer array
+      }
+      if (c == ',' && in == 0) entries++;     // only count outer entries
+    }
+    DEBUG_PRINTF_P(PSTR("Verified %u ledmap entries (%u strip size).\n"), (unsigned)entries, (unsigned)getLengthTotal());
+    f.seek(arrPos);             // go back to beginning of array
+    #endif
+
+    char strRead[32]; // should be enough for "regular" coordinate; i.e. "[ 255 , 255 ]" including some extra whitespace
     #ifndef WLED_DISABLE_2D
-    int arrPos = f.position();  // remember position after "map":[
     bool read2D = f.find('[');  // we found the beginning of the first 2D entry "map":[[x,y],...
     f.seek(arrPos);             // go back to beginning of array
     if (isMatrix && read2D) {
       auto XY = [](unsigned x, unsigned y) { return (y * Segment::maxWidth) + x; };
       int index = 0;
       while (f.available()) {
-        String strRead = f.readStringUntil(']'); // will not include the closing bracket
-        #ifdef WLED_DEBUG
-        strRead.trim();           // remove whitespace for debug output
-        strRead.replace("\n",""); // remove newlines for debug output
-        strRead.replace("\r",""); // remove carriage returns for debug output
-        strRead.replace("\t",""); // replace tabs with spaces for debug output
-        #endif
-        strRead += ']';           // add closing bracket that was stripped by readStringUntil()
+        size_t i = f.readBytesUntil(']', strRead, sizeof(strRead)-1);
+        if (i < sizeof(strRead)-1) {
+          strRead[i] = ']'; // append closing bracket
+          strRead[i+1] = 0; // terminate string
+        } else break;       // something is wrong
         // process nested array as XY coordinate of a pixel with currently running index
         // we can do it the hard way by manually parsing "[","," and "]" and numbers in between but ArduinoJson makes it easy and we'll borrow its parser
         StaticJsonDocument<64> arrCoord;
@@ -2194,11 +2612,17 @@ bool WS2812FX::deserializeMap(unsigned n) {
           JsonArray entry = arrCoord.as<JsonArray>();
           unsigned x = max(min(entry[0].as<int>(), Segment::maxWidth-1), 0);  // constrain to valid range (disallow negative values)
           unsigned y = max(min(entry[1].as<int>(), Segment::maxHeight-1), 0); // constrain to valid range (disallow negative values)
-          DEBUG_PRINTF_P(PSTR("%d -> [%u,%u] (%s)\n"), index, x, y, strRead.c_str());
+          #ifdef WLED_DEBUG
+          // remove whitespace from buffer for cleaner debug output
+          char *p = strRead;
+          for (i=0; *p && i < sizeof(strRead); p++) if (!(*p == ' ' || *p == '\n' || *p == '\r' || *p =='\t')) strRead[i++] = *p;
+          strRead[i] = 0;
+          #endif
+          DEBUG_PRINTF_P(PSTR("%d -> [%u,%u] (%s)\n"), index, x, y, strRead);
           customMappingTable[XY(x,y)] = index;
         } else {
-          DEBUG_PRINTF_P(PSTR("ERROR Invalid XY coordinate in %s: %s\n"), fileName, strRead.c_str());
-          int pos = strRead.toInt();
+          DEBUG_PRINTF_P(PSTR("ERROR Invalid XY coordinate in %s: %s\n"), fileName, strRead);
+          int pos = strtol(strRead, nullptr, 10);
           if (pos < 0 || pos > MAX_LEDS) pos = 0xFFFF;
           customMappingTable[index] = pos; // fallback to direct mapping
         }
@@ -2208,12 +2632,13 @@ bool WS2812FX::deserializeMap(unsigned n) {
       }
     } else
     #endif
-    while (f.available()) { // f.position() < f.size() - 1
-      String strRead = f.readStringUntil(','); // read a single number (may include array terminating "]" but not number separator ',')
-      int index = strRead.toInt();
+    while (f.available() && customMappingSize < getLengthTotal()) { // f.position() < f.size() - 1
+      size_t i = f.readBytesUntil(',', strRead, sizeof(strRead)-1);
+      strRead[i] = '\0';
+      int index = strtol(strRead, nullptr, 10);
       if (index < 0 || index > MAX_LEDS) index = 0xFFFF;
       customMappingTable[customMappingSize++] = index;
-      if (customMappingSize >= getLengthTotal() || strRead.indexOf(']') >= 0) break;
+      if (i == sizeof(strRead)-1 || strchr(strRead, ']') != nullptr) break; // end of array or invalid entry (>31 characters between two commas)
     }
     currentLedmap = n;
     f.close();
@@ -2231,7 +2656,6 @@ bool WS2812FX::deserializeMap(unsigned n) {
     DEBUG_PRINTLN(F("ERROR LED map allocation error."));
   }
 
-  releaseJSONBufferLock();
   return (customMappingSize > 0);
 }
 

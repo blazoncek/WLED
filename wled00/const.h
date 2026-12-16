@@ -73,11 +73,27 @@ constexpr size_t FIXED_PALETTE_COUNT = DYNAMIC_PALETTE_COUNT + FASTLED_PALETTE_C
   #define WLED_PIN ""
 #endif
 
+// Hardware and pin config
 #ifndef BTNPIN
   #define BTNPIN 0
 #endif
 #ifndef BTNTYPE
   #define BTNTYPE BTN_TYPE_PUSH
+#endif
+#ifndef RLYPIN
+  #define RLYPIN -1
+#endif
+#ifndef RLYMDE
+  #define RLYMDE true
+#endif
+#ifndef RLYODRAIN
+  #define RLYODRAIN false
+#endif
+#ifndef IRPIN
+  #define IRPIN -1
+#endif
+#ifndef IRTYPE
+  #define IRTYPE 0
 #endif
 
 //increase if you need more
@@ -93,16 +109,19 @@ constexpr size_t FIXED_PALETTE_COUNT = DYNAMIC_PALETTE_COUNT + FASTLED_PALETTE_C
   #endif
 #endif
 
-// NOTE: These values are also used to determine ESP type in led_settings.htm 
+// NOTE: These values are also used to determine ESP type in led_settings.htm
 #ifdef ESP8266
   #define WLED_MAX_DIGITAL_CHANNELS 3
   #define WLED_MAX_ANALOG_CHANNELS 5
+  #define WLED_MAX_RMT_CHANNELS 0
   #define WLED_MIN_VIRTUAL_BUSSES 3         // no longer used for bus creation but used to distinguish S2/S3 in UI
+  #define WLED_MAX_TIMERS 16                // reduced limit for ESP8266 due to memory constraints
 #else
   #if !defined(LEDC_CHANNEL_MAX) || !defined(LEDC_SPEED_MODE_MAX)
     #include "driver/ledc.h"
   #endif
   #define WLED_MAX_ANALOG_CHANNELS (LEDC_CHANNEL_MAX*LEDC_SPEED_MODE_MAX)
+  #define WLED_MAX_RMT_CHANNELS ((size_t)RMT_CHANNEL_MAX)
   #if defined(CONFIG_IDF_TARGET_ESP32C3)    // 2 RMT, 6 LEDC, only has 1 I2S but NPB does not support it ATM
     #define WLED_MAX_DIGITAL_CHANNELS 2
     //#define WLED_MAX_ANALOG_CHANNELS 6
@@ -112,16 +131,20 @@ constexpr size_t FIXED_PALETTE_COUNT = DYNAMIC_PALETTE_COUNT + FASTLED_PALETTE_C
     #define WLED_MAX_DIGITAL_CHANNELS 12    // x4 RMT + x1/x8 I2S0
     //#define WLED_MAX_ANALOG_CHANNELS 8
     #define WLED_MIN_VIRTUAL_BUSSES 4       // no longer used for bus creation but used to distinguish S2/S3 in UI
+    #define MAX_I2S_LEDS 300
   #elif defined(CONFIG_IDF_TARGET_ESP32S3)  // 4 RMT, 8 LEDC, has 2 I2S but NPB supports parallel x8 LCD on I2S1
     #define WLED_MAX_DIGITAL_CHANNELS 12    // x4 RMT + x8 I2S-LCD
     //#define WLED_MAX_ANALOG_CHANNELS 8
     #define WLED_MIN_VIRTUAL_BUSSES 6       // no longer used for bus creation but used to distinguish S2/S3 in UI
-  #else
+    #define MAX_I2S_LEDS 1000
+    #else
     // the last digital bus (I2S0) will prevent Audioreactive usermod from functioning
     #define WLED_MAX_DIGITAL_CHANNELS 16    // x1/x8 I2S1 + x8 RMT
     //#define WLED_MAX_ANALOG_CHANNELS 16
     #define WLED_MIN_VIRTUAL_BUSSES 6       // no longer used for bus creation but used to distinguish S2/S3 in UI
+    #define MAX_I2S_LEDS 600
   #endif
+  #define WLED_MAX_TIMERS 32                // maximum number of timers
 #endif
 // WLED_MAX_BUSSES was used to define the size of busses[] array which is no longer needed
 // instead it will help determine max number of buses that can be defined at compile time
@@ -141,11 +164,18 @@ constexpr size_t FIXED_PALETTE_COUNT = DYNAMIC_PALETTE_COUNT + FASTLED_PALETTE_C
 #endif
 
 #ifndef WLED_MAX_BUTTONS
-  #define WLED_MAX_BUTTONS 32
+  #if WLED_NUM_PINS > 32
+    #define WLED_MAX_BUTTONS 32
+  #else
+    #define WLED_MAX_BUTTONS (WLED_NUM_PINS-1)
+  #endif
 #else
   #if WLED_MAX_BUTTONS < 2
     #undef WLED_MAX_BUTTONS
     #define WLED_MAX_BUTTONS 2
+  #elif WLED_MAX_BUTTONS >= WLED_NUM_PINS
+    #undef WLED_MAX_BUTTONS
+    #define WLED_MAX_BUTTONS (WLED_NUM_PINS-1)
   #endif
 #endif
 
@@ -259,7 +289,7 @@ constexpr size_t FIXED_PALETTE_COUNT = DYNAMIC_PALETTE_COUNT + FASTLED_PALETTE_C
 #define CALL_MODE_NOTIFICATION   3     //caused by incoming notification (UDP or DMX preset)
 #define CALL_MODE_NIGHTLIGHT     4     //nightlight progress
 #define CALL_MODE_NO_NOTIFY      5     //change state but do not send notifications (UDP)
-#define CALL_MODE_FX_CHANGED     6     //no longer used
+#define CALL_MODE_MQTT           6     //change initiated via MQTT
 #define CALL_MODE_HUE            7
 #define CALL_MODE_PRESET_CYCLE   8     //no longer used
 #define CALL_MODE_BLYNK          9     //no longer used
@@ -275,6 +305,12 @@ constexpr size_t FIXED_PALETTE_COUNT = DYNAMIC_PALETTE_COUNT + FASTLED_PALETTE_C
 #define RGBW_MODE_MAX             4    // Sets white to the value of the brightest RGB channel (good for white-only LEDs without any RGB)
 //#define RGBW_MODE_LEGACY        4    // Old floating algorithm. Too slow for realtime and palette support (unused)
 #define AW_GLOBAL_DISABLED      255    // Global auto white mode override disabled. Per-bus setting is used
+
+// UDP ports (see also ESPAsyncE131.h)
+#define UDP_DEFAULT_PORT      21324
+#define UDP2_DEFAULT_PORT     65506
+#define RGB_DEFAULT_PORT      19446
+#define NTP_DEFAULT_PORT       2390
 
 //realtime modes
 #define REALTIME_MODE_INACTIVE    0
@@ -304,77 +340,6 @@ constexpr size_t FIXED_PALETTE_COUNT = DYNAMIC_PALETTE_COUNT + FASTLED_PALETTE_C
 #define DMX_MODE_EFFECT_SEGMENT   8            //trigger standalone effects of WLED (15 channels per segment)
 #define DMX_MODE_EFFECT_SEGMENT_W 9            //trigger standalone effects of WLED (18 channels per segment)
 #define DMX_MODE_PRESET           10           //apply presets (1 channel)
-
-//Light capability byte (unused) 0bRCCCTTTT
-//bits 0/1/2/3: specifies a type of LED driver. A single "driver" may have different chip models but must have the same protocol/behavior
-//bits 4/5/6: specifies the class of LED driver - 0b000 (dec. 0-15)  unconfigured/reserved
-//                                              - 0b001 (dec. 16-31) digital (data pin only)
-//                                              - 0b010 (dec. 32-47) analog (PWM)
-//                                              - 0b011 (dec. 48-63) digital (data + clock / SPI)
-//                                              - 0b100 (dec. 64-79) unused/reserved
-//                                              - 0b101 (dec. 80-95) virtual network busses
-//                                              - 0b110 (dec. 96-111) unused/reserved
-//                                              - 0b111 (dec. 112-127) unused/reserved
-//bit 7 is reserved and set to 0
-
-#define TYPE_NONE                 0            //light is not configured
-#define TYPE_RESERVED             1            //unused. Might indicate a "virtual" light
-//Digital types (data pin only) (16-39)
-#define TYPE_DIGITAL_MIN         16            // first usable digital type
-#define TYPE_WS2812_1CH          18            //white-only chips (1 channel per IC) (unused)
-#define TYPE_WS2812_1CH_X3       19            //white-only chips (3 channels per IC)
-#define TYPE_WS2812_2CH_X3       20            //CCT chips (1st IC controls WW + CW of 1st zone and CW of 2nd zone, 2nd IC controls WW of 2nd zone and WW + CW of 3rd zone)
-#define TYPE_WS2812_WWA          21            //amber + warm + cold white
-#define TYPE_WS2812_RGB          22
-#define TYPE_GS8608              23            //same driver as WS2812, but will require signal 2x per second (else displays test pattern)
-#define TYPE_WS2811_400KHZ       24            //half-speed WS2812 protocol, used by very old WS2811 units
-#define TYPE_TM1829              25
-#define TYPE_UCS8903             26
-#define TYPE_APA106              27
-#define TYPE_FW1906              28            //RGB + CW + WW + unused channel (6 channels per IC)
-#define TYPE_UCS8904             29            //first RGBW digital type (hardcoded in busmanager.cpp, memUsage())
-#define TYPE_SK6812_RGBW         30
-#define TYPE_TM1814              31
-#define TYPE_WS2805              32            //RGB + WW + CW
-#define TYPE_TM1914              33            //RGB
-#define TYPE_SM16825             34            //RGB + WW + CW
-#define TYPE_WS281X_DUAL         35            //dual WS28XX chip setup (RGB + W00)
-#define TYPE_DIGITAL_MAX         39            // last usable digital type
-//"Analog" types (40-47)
-#define TYPE_ONOFF               40            //binary output (relays etc.; NOT PWM)
-#define TYPE_ANALOG_MIN          41            // first usable analog type
-#define TYPE_ANALOG_1CH          41            //single channel PWM. Uses value of brightest RGBW channel
-#define TYPE_ANALOG_2CH          42            //analog WW + CW
-#define TYPE_ANALOG_3CH          43            //analog RGB
-#define TYPE_ANALOG_4CH          44            //analog RGBW
-#define TYPE_ANALOG_5CH          45            //analog RGB + WW + CW
-#define TYPE_ANALOG_6CH          46            //analog RGB + A + WW + CW
-#define TYPE_ANALOG_MAX          47            // last usable analog type
-//Digital types (data + clock / SPI) (48-63)
-#define TYPE_2PIN_MIN            48
-#define TYPE_WS2801              50
-#define TYPE_APA102              51
-#define TYPE_LPD8806             52
-#define TYPE_P9813               53
-#define TYPE_LPD6803             54
-#define TYPE_2PIN_MAX            63
-//Network types (master broadcast) (80-95)
-#define TYPE_VIRTUAL_MIN         80
-#define TYPE_NET_DDP_RGB         80            //network DDP RGB bus (master broadcast bus)
-#define TYPE_NET_E131_RGB        81            //network E131 RGB bus (master broadcast bus, unused)
-#define TYPE_NET_ARTNET_RGB      82            //network ArtNet RGB bus (master broadcast bus, unused)
-#define TYPE_NET_DDP_RGBW        88            //network DDP RGBW bus (master broadcast bus)
-#define TYPE_NET_ARTNET_RGBW     89            //network ArtNet RGB bus (master broadcast bus, unused)
-#define TYPE_VIRTUAL_MAX         95
-
-//Color orders
-#define COL_ORDER_GRB             0           //GRB(w),defaut
-#define COL_ORDER_RGB             1           //common for WS2811
-#define COL_ORDER_BRG             2
-#define COL_ORDER_RBG             3
-#define COL_ORDER_BGR             4
-#define COL_ORDER_GBR             5
-#define COL_ORDER_MAX             5
 
 //ESP-NOW
 #define ESP_NOW_STATE_UNINIT       0
@@ -432,11 +397,12 @@ constexpr size_t FIXED_PALETTE_COUNT = DYNAMIC_PALETTE_COUNT + FASTLED_PALETTE_C
 
 //Segment differs return byte
 #define SEG_DIFFERS_BRI        0x01 // opacity
-#define SEG_DIFFERS_OPT        0x02 // all segment options except: selected, reset & transitional
+#define SEG_DIFFERS_OPT        0x02 // all segment options except: selected & reset
 #define SEG_DIFFERS_COL        0x04 // colors
 #define SEG_DIFFERS_FX         0x08 // effect/mode parameters
 #define SEG_DIFFERS_BOUNDS     0x10 // segment start/stop bounds
 #define SEG_DIFFERS_GSO        0x20 // grouping, spacing & offset
+#define SEG_DIFFERS_SET        0x40 // set
 #define SEG_DIFFERS_SEL        0x80 // selected
 
 //Playlist option byte
@@ -447,6 +413,7 @@ constexpr size_t FIXED_PALETTE_COUNT = DYNAMIC_PALETTE_COUNT + FASTLED_PALETTE_C
 #define SEG_CAPABILITY_RGB     0x01
 #define SEG_CAPABILITY_W       0x02
 #define SEG_CAPABILITY_CCT     0x04
+#define SEG_CAPABILITY_16BIT   0x08
 
 // WLED Error modes
 #define ERR_NONE         0  // All good :)
@@ -463,6 +430,7 @@ constexpr size_t FIXED_PALETTE_COUNT = DYNAMIC_PALETTE_COUNT + FASTLED_PALETTE_C
 #define ERR_FS_IRLOAD   13  // It was attempted to load an IR JSON cmd, but the "ir.json" file does not exist
 #define ERR_FS_RMLOAD   14  // It was attempted to load an remote JSON cmd, but the "remote.json" file does not exist
 #define ERR_FS_GENERAL  19  // A general unspecified filesystem error occurred
+#define ERR_TRANSITION  20  // Error occure when starting transition (not enough RAM)
 #define ERR_OVERTEMP    30  // An attached temperature sensor has measured above threshold temperature (not implemented)
 #define ERR_OVERCURRENT 31  // An attached current sensor has measured a current above the threshold (not implemented)
 #define ERR_UNDERVOLT   32  // An attached voltmeter has measured a voltage below the threshold (not implemented)
@@ -496,7 +464,10 @@ constexpr size_t FIXED_PALETTE_COUNT = DYNAMIC_PALETTE_COUNT + FASTLED_PALETTE_C
 
 #define INIT_BUS      0x01
 #define INIT_2D       0x02
-#define INIT_RESERVED 0xFC
+#define INIT_UDP      0x04
+#define INIT_TIME     0x08
+#define INIT_REBOOT   0x80
+#define INIT_RESERVED 0x70
 
 //maximum number of rendered LEDs - this does not have to match max. physical LEDs, e.g. if there are virtual busses
 #ifndef MAX_LEDS
@@ -506,21 +477,33 @@ constexpr size_t FIXED_PALETTE_COUNT = DYNAMIC_PALETTE_COUNT + FASTLED_PALETTE_C
     #define MAX_LEDS 2048 //due to memory constraints S2
   #elif defined(CONFIG_IDF_TARGET_ESP32C3)
     #define MAX_LEDS 4096
-  #else
+  #elif defined(CONFIG_IDF_TARGET_ESP32S3)
     #define MAX_LEDS 16384
+  #else
+    #define MAX_LEDS 8192
   #endif
 #endif
 
 #ifndef MAX_LED_MEMORY
   #ifdef ESP8266
-    #define MAX_LED_MEMORY 4096
+    #define MAX_LED_MEMORY (5*1024)
   #else
     #if defined(ARDUINO_ARCH_ESP32S2)
-      #define MAX_LED_MEMORY 16384
+      #ifdef BOARD_HAS_PSRAM
+        #define MAX_LED_MEMORY (48*1024)
+      #else
+        #define MAX_LED_MEMORY (24*1024)
+      #endif
     #elif defined(ARDUINO_ARCH_ESP32C3)
-      #define MAX_LED_MEMORY 32768
+      #define MAX_LED_MEMORY (96*1024)
+    #elif defined(ARDUINO_ARCH_ESP32S3)
+      #ifdef BOARD_HAS_PSRAM
+        #define MAX_LED_MEMORY (224*1024)
+      #else
+        #define MAX_LED_MEMORY (128*1024)
+      #endif
     #else
-      #define MAX_LED_MEMORY 65536
+      #define MAX_LED_MEMORY (64*1024)
     #endif
   #endif
 #endif
@@ -600,13 +583,37 @@ constexpr size_t FIXED_PALETTE_COUNT = DYNAMIC_PALETTE_COUNT + FASTLED_PALETTE_C
 #endif
 // threshold for PSRAM use: if heap is running low, requests above PSRAM_THRESHOLD will be allocated in PSRAM
 // if heap is plenty, requests below PSRAM_THRESHOLD will be allocated in DRAM for speed
+// NOTE: classic ESP32 has a write-through PSRAM cache making every write to PSRAM slow, S2/S3 have write-back
+// cache (up to 32k/64k) making it perform on-par with DRAM unless writes are very large
+// due to slow nature of classic ESP32's PSRAM it is not desireable to use it unless allocations are very large
+// S3 has plenty of SRAM so the need to allocate in PSRAM is reduced compared to S2
 #if defined(CONFIG_IDF_TARGET_ESP32S3)
   #define PSRAM_THRESHOLD 5120
 #elif defined(CONFIG_IDF_TARGET_ESP32)
-  #define PSRAM_THRESHOLD 4096
+  #define PSRAM_THRESHOLD 6144
 #else
   #define PSRAM_THRESHOLD 1024 // S2 does not have a lot of RAM. C3 and ESP8266 do not support PSRAM: the value is not used
 #endif
+
+#ifdef BOARD_HAS_PSRAM
+  #define RTC_RAM_THRESHOLD 512   // use RTC RAM for allocations smaller than this size
+#else
+  #define RTC_RAM_THRESHOLD 8192  // without PSRAM, allow any* size into RTC RAM (there is only 8k of RTC RAM)
+#endif
+
+#ifndef ESP8266
+#if ESP_IDF_VERSION >= ESP_IDF_VERSION_VAL(4, 4, 0)
+  #define WLED_HAVE_RTC_MEMORY_HEAP (defined(CONFIG_IDF_TARGET_ESP32C3) || defined(CONFIG_IDF_TARGET_ESP32S2) || defined(CONFIG_IDF_TARGET_ESP32S3))
+#endif
+#endif
+
+// allocate_buffer() allocation types
+#define BFRALLOC_NOBYTEACCESS    (1 << 0) // ESP32 has 32bit accessible DRAM (usually ~50kB free) that must not be byte-accessed
+#define BFRALLOC_PREFER_DRAM     (1 << 1) // prefer DRAM over PSRAM
+#define BFRALLOC_ENFORCE_DRAM    (1 << 2) // use DRAM only, no PSRAM
+#define BFRALLOC_PREFER_PSRAM    (1 << 3) // prefer PSRAM over DRAM
+#define BFRALLOC_ENFORCE_PSRAM   (1 << 4) // use PSRAM if available, otherwise fall back to DRAM
+#define BFRALLOC_CLEAR           (1 << 5) // clear allocated buffer after allocation
 
 // Maximum size of node map (list of other WLED instances)
 #ifdef ESP8266
@@ -666,7 +673,8 @@ constexpr size_t FIXED_PALETTE_COUNT = DYNAMIC_PALETTE_COUNT + FASTLED_PALETTE_C
 #endif
 
 // HW_PIN_SCLKSPI & HW_PIN_MOSISPI & HW_PIN_MISOSPI are used for information in usermods settings page and usermods themselves
-// which GPIO pins are actually used in a hardware layout (controller board)
+// which GPIO pins are actually used in a hardware layout (controller board) they do not constitute *actual* SPI pins configured
+// fo compile-time configuration use: SPIMOSIPIN, SPIMISOPIN, SPISCLKPIN, SPISSELPIN
 #if defined(SPISCLKPIN) && !defined(HW_PIN_CLOCKSPI)
   #define HW_PIN_CLOCKSPI SPISCLKPIN
 #endif
@@ -676,12 +684,15 @@ constexpr size_t FIXED_PALETTE_COUNT = DYNAMIC_PALETTE_COUNT + FASTLED_PALETTE_C
 #if defined(SPIMISOPIN) && !defined(HW_PIN_MISOSPI)
   #define HW_PIN_MISOSPI SPIMISOPIN
 #endif
+#if defined(SPISSELPIN) && !defined(HW_PIN_SSELSPI)
+  #define HW_PIN_SSELSPI SPISSELPIN
+#endif
 // you cannot change HW SPI pins on 8266
 #if defined(ESP8266) && defined(HW_PIN_CLOCKSPI)
   #undef HW_PIN_CLOCKSPI
 #endif
-#if defined(ESP8266) && defined(HW_PIN_DATASPI)
-  #undef HW_PIN_DATASPI
+#if defined(ESP8266) && defined(HW_PIN_MOSISPI)
+  #undef HW_PIN_MOSISPI
 #endif
 #if defined(ESP8266) && defined(HW_PIN_MISOSPI)
   #undef HW_PIN_MISOSPI
@@ -690,11 +701,14 @@ constexpr size_t FIXED_PALETTE_COUNT = DYNAMIC_PALETTE_COUNT + FASTLED_PALETTE_C
 #ifndef HW_PIN_CLOCKSPI
   #define HW_PIN_CLOCKSPI SCK
 #endif
-#ifndef HW_PIN_DATASPI
-  #define HW_PIN_DATASPI MOSI
+#ifndef HW_PIN_MOSISPI
+  #define HW_PIN_MOSISPI MOSI
 #endif
 #ifndef HW_PIN_MISOSPI
   #define HW_PIN_MISOSPI MISO
+#endif
+#ifndef HW_PIN_SSELSPI
+  #define HW_PIN_SSELSPI SS
 #endif
 
 #ifdef WLED_DEBUG_ALL

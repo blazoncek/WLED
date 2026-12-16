@@ -51,7 +51,7 @@ void parseNumber(const char* str, byte& val, byte minv, byte maxv)
 }
 
 //getVal supports inc/decrementing and random ("X~Y(r|[w]~[-][Z])" form)
-bool getVal(JsonVariant elem, byte& val, byte vmin, byte vmax) {
+bool getVal(const JsonVariant &elem, byte& val, byte vmin, byte vmax) {
   if (elem.is<int>()) {
 		if (elem < 0) return false; //ignore e.g. {"ps":-1}
     val = elem;
@@ -72,7 +72,7 @@ bool getVal(JsonVariant elem, byte& val, byte vmin, byte vmax) {
 
 
 bool getBoolVal(const JsonVariant &elem, bool dflt) {
-  if (elem.is<const char*>() && elem.as<const char*>()[0] == 't') {
+  if (elem.is<const char*>() && tolower(elem.as<const char*>()[0]) == 't') {
     return !dflt;
   } else {
     return elem | dflt;
@@ -104,11 +104,15 @@ size_t printSetFormIndex(Print& settingsScript, const char* key, int index) {
 }
 
 size_t printSetFormValue(Print& settingsScript, const char* key, const char* val) {
-  return settingsScript.printf_P(PSTR("d.Sf.%s.value=\"%s\";"),key,val);
+  String escV = val;
+  escV.replace("\"","&quot;");
+  return settingsScript.printf_P(PSTR("d.Sf.%s.value=\"%s\";"), key, escV.c_str());
 }
 
 size_t printSetIdHTML(Print& settingsScript, const char* key, const char* val) {
-  return settingsScript.printf_P(PSTR("gId(\"%s\").innerHTML=\"%s\";"), key, val);
+  String escV = val;
+  escV.replace("\"","&quot;");
+  return settingsScript.printf_P(PSTR("gId(\"%s\").innerHTML=\"%s\";"), key, escV.c_str());
 }
 
 /*
@@ -120,7 +124,7 @@ size_t printSetIdHTML(Print& settingsScript, const char* key, const char* val) {
 void prepareHostname(char* hostname, size_t maxLen)
 {
   // create a unique hostname based on the last 6 digits of the MAC address if no mDNS name or serverDescription is set
-  snprintf_P(hostname, maxLen, PSTR("wled-%.*s"), 6, escapedMac.c_str() + 6);
+  snprintf_P(hostname, maxLen, PSTR("wled-%.*s"), 6, escapedMac + 6);
   const char *pC = hostName;    // use hostName as hostname if set
   if (strlen(pC) == 0) pC = serverDescription;  // else use serverDescription
   unsigned pos = strstr_P(pC, PSTR("wled-")) == pC ? 0 : 5; // keep "wled-" from unique name if hostName does not start with it
@@ -172,7 +176,7 @@ bool requestJSONBufferLock(uint8_t moduleID)
   }
 #else
   #error Unsupported task framework - fix requestJSONBufferLock
-#endif  
+#endif
   // If the lock is still held - by us, or by another task
   if (jsonBufferLock) {
     DEBUG_PRINTF_P(PSTR("ERROR: Locking JSON buffer (%d) failed! (still locked by %d)\n"), moduleID, jsonBufferLock);
@@ -195,7 +199,7 @@ void releaseJSONBufferLock()
   jsonBufferLock = 0;
 #ifdef ARDUINO_ARCH_ESP32
   xSemaphoreGiveRecursive(jsonBufferLockMutex);
-#endif  
+#endif
 }
 
 
@@ -221,7 +225,11 @@ uint8_t extractModeName(uint8_t mode, const char *src, char *dest, uint8_t maxLe
   }
 
   if (src == JSON_palette_names && mode > 255-customPalettes.size()) {
-    snprintf_P(dest, maxLen, PSTR("~ Custom %d ~"), 255-mode);
+    if (255-mode < savedCustomPalettes) {
+      snprintf_P(dest, maxLen, PSTR("~ Custom %d ~"), 255-mode);
+    } else {
+      snprintf_P(dest, maxLen, PSTR("~ Usermod %d ~"), 255-mode-savedCustomPalettes);
+    }
     dest[maxLen-1] = '\0';
     return strlen(dest);
   }
@@ -410,55 +418,42 @@ uint8_t beatsin8_t(accum88 beats_per_minute, uint8_t lowest, uint8_t highest, ui
     return result;
 }
 
-static const char s_ledmap_tmpl[] PROGMEM = "ledmap%d.json";
+static const char s_ledmap_tmpl[] PROGMEM = "/ledmap%d.json";
 // enumerate all ledmapX.json files on FS and extract ledmap names if existing
 void enumerateLedmaps() {
-  StaticJsonDocument<64> filter;
-  filter["n"] = true;
   ledMaps = 1;
+  #ifndef ESP8266
+  ledmapNames.clear();
+  #endif
+  char fileName[33];
   for (size_t i=1; i<WLED_MAX_LEDMAPS; i++) {
-    char fileName[33] = "/";
-    sprintf_P(fileName+1, s_ledmap_tmpl, i);
-    bool isFile = WLED_FS.exists(fileName);
+    snprintf_P(fileName, sizeof(fileName)-1, s_ledmap_tmpl, i);
 
-    #ifndef ESP8266
-    if (ledmapNames[i-1]) { //clear old name
-      p_free(ledmapNames[i-1]);
-      ledmapNames[i-1] = nullptr;
-    }
-    #endif
-
-    if (isFile) {
+    if (WLED_FS.exists(fileName)) {
       ledMaps |= 1 << i;
 
       #ifndef ESP8266
-      if (requestJSONBufferLock(21)) {
-        if (readObjectFromFile(fileName, nullptr, pDoc, &filter)) {
-          size_t len = 0;
-          JsonObject root = pDoc->as<JsonObject>();
-          if (!root["n"].isNull()) {
-            // name field exists
-            const char *name = root["n"].as<const char*>();
-            if (name != nullptr) len = strlen(name);
-            if (len > 0 && len < 33) {
-              ledmapNames[i-1] = static_cast<char*>(p_malloc(len+1));
-              if (ledmapNames[i-1]) strlcpy(ledmapNames[i-1], name, 33);
-            }
-          }
-          if (!ledmapNames[i-1]) {
-            char tmp[33];
-            snprintf_P(tmp, 32, s_ledmap_tmpl, i);
-            len = strlen(tmp);
-            ledmapNames[i-1] = static_cast<char*>(p_malloc(len+1));
-            if (ledmapNames[i-1]) strlcpy(ledmapNames[i-1], tmp, 33);
-          }
+      StaticJsonDocument<256> doc;
+      StaticJsonDocument<64> filter;
+      filter["n"] = true;
+      if (readJSONFromFile(fileName, &doc, &filter)) {
+        size_t len = 0;
+        JsonObject root = doc.as<JsonObject>();
+        char name[33];
+        strcpy(name, fileName+1); // skip "/"
+        if (!root["n"].isNull()) {
+          // name field exists
+          const char *tmp = root["n"].as<const char*>();
+          if (tmp != nullptr) len = strnlen(tmp, 32);
+          if (len) strlcpy(name, root["n"].as<const char*>(), sizeof(name));
         }
-        releaseJSONBufferLock();
+        ledmapNames.push_back(name);
+        DEBUG_PRINTF_P(PSTR("Ledmap: %s (%s)\n"), name, fileName);
       }
       #endif
     }
-
   }
+  DEBUG_PRINTF_P(PSTR("Enumerated ledmaps: 0x%04X\n"), (unsigned)ledMaps);
 }
 
 /*
@@ -500,157 +495,167 @@ uint32_t hw_random(uint32_t lowerlimit, uint32_t upperlimit) {
   return hw_random(diff) + lowerlimit;
 }
 
-#ifdef BOARD_HAS_PSRAM
-  #if defined(CONFIG_IDF_TARGET_ESP32)
-    #warning "If compiling for ESP32 (rev.1), make sure to use '-mfix-esp32-psram-cache-issue' compiler flag to avoid PSRAM cache issues!"
-  #endif
-// p_x prefer PSRAM
-void *p_malloc(size_t size) {
-  void *buffer = nullptr;
-  buffer = heap_caps_malloc_prefer(size, 2, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT); // prefer PSRAM if it exists
-  if ((uintptr_t)buffer >= SOC_DRAM_LOW && (uintptr_t)buffer < SOC_DRAM_HIGH && getContiguousFreeHeap() < MIN_HEAP_SIZE) {
-    // allocation used DRAM and left less than MIN_HEAP_SIZE free
-    DEBUG_PRINTF_P(PSTR("p_malloc(%u) released, not enough DRAM free (%u)\n"), size, getContiguousFreeHeap());
-    heap_caps_free(buffer); // free old buffer
-    buffer = nullptr; // not enough DRAM free
-  }
-  return buffer; // return allocated buffer
-}
 
-void *p_realloc(void *ptr, size_t size) {
-  #ifdef WLED_SIMPLE_REALLOC
-  p_free(ptr); // free old buffer
-  return p_malloc(size); // use malloc
+static void *validateFreeHeap(void *buffer) {
+  // make sure there is enough free heap left if buffer was allocated in DRAM region, free it if not
+  #ifdef ESP8266
+  // note: ESP8266 needs very little continuous heap for webserver, checking total free heap works better
+  if (getFreeHeapSize() < MIN_HEAP_SIZE) {
+    free(buffer);
+    return nullptr;
+  }
   #else
-  void *buffer = nullptr;
-  buffer = heap_caps_realloc_prefer(ptr, size, 2, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT); // otherwise prefer PSRAM if it exists
-  if ((uintptr_t)buffer >= SOC_DRAM_LOW && (uintptr_t)buffer < SOC_DRAM_HIGH && getContiguousFreeHeap() < MIN_HEAP_SIZE) {
-    // allocation used DRAM and left less than MIN_HEAP_SIZE free
-    DEBUG_PRINTF_P(PSTR("p_realloc(%u) released, not enough DRAM free (%u)\n"), size, getContiguousFreeHeap());
-    heap_caps_free(buffer); // free allocated buffer
-    return nullptr; // not enough DRAM free
-  }
-  if (buffer) return buffer; // realloc successful
-  else {
-    p_free(ptr); // free old buffer if realloc failed (to keep consumer allocation logic simple)
-    return p_malloc(size); // fallback to malloc if realloc failed (buffer will not be copied!!!)
+  // TODO: between allocate and free, heap can run low (async web access), only IDF V5 allows for a pre-allocation-check of all free blocks
+  if ((uintptr_t)buffer > SOC_DRAM_LOW && (uintptr_t)buffer < SOC_DRAM_HIGH && getContinuousFreeHeap() < MIN_HEAP_SIZE) {
+    heap_caps_free(buffer);
+    return nullptr;
   }
   #endif
-}
-
-void *p_calloc(size_t count, size_t size) {
-  void *buffer = p_malloc(count * size);
-  if (buffer) memset(buffer, 0, count * size); // clear allocated buffer
   return buffer;
 }
-#endif // BOARD_HAS_PSRAM
 
+#if defined(CONFIG_IDF_TARGET_ESP32) && defined(BOARD_HAS_PSRAM)
+  #warning "If compiling for ESP32 (rev.1), make sure to use '-mfix-esp32-psram-cache-issue' compiler flag to avoid PSRAM cache issues!"
+#endif
+
+#ifndef ESP8266
+// WLED's implementation of STDC malloc() which automatically determines where to allocate memory from (DRAM/PSRAM/RTC)
+// NOTE: classic ESP32 has a write-through PSRAM cache making every write to PSRAM slow, S2/S3 have write-back
+// cache (up to 32k/64k) making it perform on-par with DRAM unless writes are very large
+// due to slow nature of classic ESP32's PSRAM it is not desireable to use it unless allocations are very large
+// S3 has plenty of SRAM so the need to allocate in PSRAM is reduced compared to S2
 void *d_malloc(size_t size) {
   void *buffer = nullptr;
-  #ifdef ESP8266
-  buffer = malloc(size);
-  if (getContiguousFreeHeap() < MIN_HEAP_SIZE) {
-    // allocation used DRAM and left less than MIN_HEAP_SIZE free
-    DEBUG_PRINTF_P(PSTR("d_malloc(%u) released, not enough DRAM free (%u)\n"), size, getContiguousFreeHeap());
-    free(buffer); // free allocated buffer
-    buffer = nullptr; // not enough DRAM free
-  }
-  #else
-  #ifdef BOARD_HAS_PSRAM // only ESP32 & S variants have PSRAM
-  // if heap would fall below MIN_HEAP_SIZE or size is larger than PSRAM_THRESHOLD, prefer PSRAM
-  if (getContiguousFreeHeap() < (MIN_HEAP_SIZE + size) || size > PSRAM_THRESHOLD) {
-    buffer = heap_caps_malloc_prefer(size, 2, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT); // otherwise prefer DRAM
-  } else
+  unsigned caps1 = MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT;
+  unsigned caps2 = MALLOC_CAP_SPIRAM   | MALLOC_CAP_8BIT;
+  // check available (continuous) free heap and if less than 2*MIN_HEAP_SIZE would remain prefer PSRAM
+  if (psramFound() && (size > PSRAM_THRESHOLD || getContinuousFreeHeap() < (2*MIN_HEAP_SIZE + size))) std::swap(caps1, caps2);
+  #if WLED_HAVE_RTC_MEMORY_HEAP
+  // the newer ESP32 variants have 8k of byte-accessible fast RTC memory that can be used as heap, access speed is on-par with DRAM
+  // use RTC RAM for small allocations
+  if (size < RTC_RAM_THRESHOLD) buffer = heap_caps_malloc_prefer(size, 3, MALLOC_CAP_RTCRAM, caps1, caps2);
+  else
   #endif
-    buffer = heap_caps_malloc(size, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT); // regular malloc, prefer DRAM
-  if ((uintptr_t)buffer >= SOC_DRAM_LOW && (uintptr_t)buffer < SOC_DRAM_HIGH && getContiguousFreeHeap() < MIN_HEAP_SIZE) {
-    // allocation used DRAM and left less than MIN_HEAP_SIZE free
-    DEBUG_PRINTF_P(PSTR("d_malloc(%u) released, not enough DRAM free (%u)\n"), size, getContiguousFreeHeap());
-    heap_caps_free(buffer); // free allocated buffer
-    buffer = nullptr; // not enough DRAM free
-  }
-  #endif
-  return buffer;
+    buffer = heap_caps_malloc_prefer(size, 3, caps1, caps2, MALLOC_CAP_DEFAULT); // allocate in any available heap memory
+  return validateFreeHeap(buffer); // make sure there is enough free heap left
 }
 
 void *d_realloc(void *ptr, size_t size) {
-  #ifdef WLED_SIMPLE_REALLOC
-  d_free(ptr); // free old buffer
-  return d_malloc(size); // use malloc
-  #else
   void *buffer = nullptr;
-  #ifdef BOARD_HAS_PSRAM
-  // if heap would fall below MIN_HEAP_SIZE or size is larger than PSRAM_THRESHOLD, prefer PSRAM
-  if (getContiguousFreeHeap() < (MIN_HEAP_SIZE + size) || size > PSRAM_THRESHOLD) {
-    buffer = heap_caps_realloc_prefer(ptr, size, 2, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT); // otherwise prefer DRAM
-    if (buffer) return buffer; // realloc successful
-    else {
-      d_free(ptr); // free old buffer if realloc failed (to keep consumer allocation logic simple)
-      return d_malloc(size); // fallback to malloc if realloc failed (buffer will not be copied!!!)
-    }
+  unsigned caps1 = MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT;
+  unsigned caps2 = MALLOC_CAP_SPIRAM   | MALLOC_CAP_8BIT;
+  // check available (continuous) free heap and if less than 2*MIN_HEAP_SIZE would remain prefer PSRAM
+  if (psramFound() && (size > PSRAM_THRESHOLD || getContinuousFreeHeap() < (2*MIN_HEAP_SIZE + size))) std::swap(caps1, caps2);
+  #if WLED_HAVE_RTC_MEMORY_HEAP
+  // the newer ESP32 variants have 8k of byte-accessible fast RTC memory that can be used as heap, access speed is on-par with DRAM
+  // use RTC RAM for small allocations
+  if (size < RTC_RAM_THRESHOLD) buffer = heap_caps_realloc_prefer(ptr, 3, MALLOC_CAP_RTCRAM, caps1, caps2);
+  else
+  #endif
+    buffer = heap_caps_realloc_prefer(ptr, 3, size, caps1, caps2, MALLOC_CAP_DEFAULT);
+    // we cannot validate (and possibly free()) new buffer since the old buffer may be freed
+    // during resize/malloc/memcpy (rendering original pointer incorrect) upon successful rellocation
+    // relloc must not free old buffer if reallocation was unssucessful
+    return buffer;
   }
-  #endif
-  #ifdef ESP8266
-  buffer = realloc(ptr, size);
-  #else
-  buffer = heap_caps_realloc(ptr, size, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
-  #endif
-  if (buffer) return buffer; // realloc successful
-  else {
-    // this behaviour simplifies the consumer allocation logic in case of failed realloc
-    d_free(ptr); // free old buffer if realloc failed
-    return d_malloc(size); // fallback to malloc if realloc failed
-  }
-  #endif
-}
 
 void *d_calloc(size_t count, size_t size) {
   void *buffer = d_malloc(count * size);
   if (buffer) memset(buffer, 0, count * size); // clear allocated buffer
   return buffer;
 }
-
+#endif
 
 // allocation function for large buffers like pixel-buffers and segment data
-// ensures that a contiguous block of MIN_HEAP_SIZE remains to keep the UI working, otherwise returns nullptr
+// ensures that a continuous block of MIN_HEAP_SIZE remains to keep the UI working, otherwise returns nullptr
 void *allocate_buffer(size_t size, uint32_t type) {
   void *buffer = nullptr;
-  #if defined(ESP8266) // ESP8266 does not support PSRAM
-  if (getContiguousFreeHeap() > MIN_HEAP_SIZE + size) buffer = malloc(size); // use malloc for ESP8266 and ESP32-C3
+  #if defined(ESP8266) || defined(CONFIG_IDF_TARGET_ESP32C3) // ESP8266 & C3 do not support PSRAM
+  buffer = d_malloc(size); // use malloc for ESP8266 and ESP32-C3
   #else
   if (type & BFRALLOC_ENFORCE_DRAM) {
     buffer = heap_caps_malloc(size, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT); // use DRAM only
   } else if (type & BFRALLOC_ENFORCE_PSRAM) {
     #ifdef BOARD_HAS_PSRAM
-    buffer = heap_caps_malloc(size, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT); // use PSRAM if available
+    if (psramFound()) buffer = heap_caps_malloc(size, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT); // use PSRAM if available
+    else return nullptr;
     #else
     return nullptr; // PSRAM not available, cannot allocate
     #endif
   } else {
-    // we will try to allocate memory in a single call using fallbacks
+    // we will try to allocate memory in a single call using fallbacks if not using 32-bit aligned allocation
     #ifdef BOARD_HAS_PSRAM
-    int caps1 = ((type & BFRALLOC_PREFER_PSRAM || size > PSRAM_THRESHOLD) ? MALLOC_CAP_SPIRAM : MALLOC_CAP_INTERNAL) | MALLOC_CAP_8BIT; // prefer PSRAM if requested, otherwise use DRAM
+    uint32_t caps1 = ((type & BFRALLOC_PREFER_PSRAM || size > PSRAM_THRESHOLD) ? MALLOC_CAP_SPIRAM : MALLOC_CAP_INTERNAL) | MALLOC_CAP_8BIT; // prefer PSRAM if requested, otherwise use DRAM
+    uint32_t caps2 = (type & BFRALLOC_PREFER_PSRAM ? MALLOC_CAP_INTERNAL : MALLOC_CAP_SPIRAM) | MALLOC_CAP_8BIT; // prefer 32bit access if requested, otherwise use 8bit DRAM;
     #else
-    int caps1 = MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT; // prefer PSRAM if requested, otherwise use DRAM
+    int caps1 = MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT; // no PSRAM available, use DRAM
+    int caps2 = MALLOC_CAP_DEFAULT  | MALLOC_CAP_8BIT; // use any 8bit;
     #endif
-    int caps2 = ((type & BFRALLOC_NOBYTEACCESS) ? MALLOC_CAP_32BIT : MALLOC_CAP_8BIT) | MALLOC_CAP_INTERNAL; // prefer 32bit access if requested, otherwise use 8bit DRAM;
-    if (type & BFRALLOC_NOBYTEACCESS) std::swap(caps1, caps2); // swap if we want 32bit access to prioritise it
-    buffer = heap_caps_malloc_prefer(size, 3, caps1, caps2, MALLOC_CAP_8BIT); // if caps1 and caps2 fail, use 8bit fallback in any memory type available
+    if (type & BFRALLOC_NOBYTEACCESS) {
+      // try to allocate in ESP32's fast IRAM (32bit access only) and if that fails try to use 4 byte aligned allocation
+      size = (size + sizeof(uint32_t) - 1) & (~(sizeof(uint32_t)-1)); // round to 4 byte multiple
+      buffer = heap_caps_malloc(size, MALLOC_CAP_32BIT);
+      #if ESP_IDF_VERSION >= ESP_IDF_VERSION_VAL(4, 4, 0)
+      const size_t align1 = (type & BFRALLOC_PREFER_PSRAM || size > PSRAM_THRESHOLD) ? 64 : 4; // 64 byte alignment helps with PSRAM pre-loading
+      const size_t align2 = !(type & BFRALLOC_PREFER_PSRAM) ? 64 : 4;
+      if (!buffer) buffer = heap_caps_aligned_alloc(align1, size, caps1);
+      if (!buffer) buffer = heap_caps_aligned_alloc(align2, size, caps2);
+      #endif
+    }
+    if (!buffer) buffer = heap_caps_malloc_prefer(size, 3, caps1, caps2, MALLOC_CAP_DEFAULT); // if caps1 and caps2 fail, use 8bit fallback in any memory type available
     #ifdef CONFIG_IDF_TARGET_ESP32
-    // ESP32 (classic) has a special 32bit DRAM region (accessible only in 32-bit chunks; MALLOC_CAP_32BIT)
+    // ESP32 has a special 32bit DRAM region (accessible only in 32-bit chunks; MALLOC_CAP_32BIT)
     // check if it succeeded (stuff everything in debug statement to avoid code bloat)
     DEBUG_PRINTF_P(((type & BFRALLOC_NOBYTEACCESS) && (uintptr_t)buffer < SOC_DRAM_HIGH) ? PSTR("WARN: buffer (%u @ %p) did not fit into 32bit DRAM region, using 8bit RAM\n") : "", size, buffer);
     #endif
-    if ((uintptr_t)buffer >= SOC_DRAM_LOW && (uintptr_t)buffer < SOC_DRAM_HIGH && getContiguousFreeHeap() < MIN_HEAP_SIZE) {
-      DEBUG_PRINTLN(F("WARN: heap too low after allocation! Releasing."));
-      heap_caps_free(buffer); // free buffer if heap is too low
-      return nullptr; // not enough heap free
-    }
   }
   #endif
+  buffer = validateFreeHeap(buffer);
   if (buffer && (type & BFRALLOC_CLEAR)) memset(buffer, 0, size); // clear allocated buffer
   return buffer;
 }
+
+#if defined(BOARD_HAS_PSRAM) && (defined(CONFIG_IDF_TARGET_ESP32S2) || defined(CONFIG_IDF_TARGET_ESP32S3))
+// AI-begin: AI generated content
+  #if ESP_IDF_VERSION_MAJOR > 4
+    #include "esp_memory_utils.h"
+    #include "esp_cache.h"
+    #define Cache_Start_DCache_Preload(a,b,c) esp_cache_preload((a), (b), ESP_CACHE_PRELOAD_DATA)
+  #else
+    #include "soc/soc_memory_layout.h"
+    #ifdef __cplusplus
+    extern "C" {
+    #endif
+    // ESP32-S3 ROM function to trigger Data Cache Preload
+    void Cache_Start_DCache_Preload(uint32_t addr, uint32_t len, uint32_t cache_item);
+    #ifdef __cplusplus
+    }
+    #endif
+  #endif
+#define ESP32S3_CACHE_LINE_SIZE 64
+void preload_psram_buffer(void* ptr, size_t size) {
+  // Check if actual buffer is in PSRAM and is sufficiently large to warrant pre-loading
+  if (size < 9216 || !esp_ptr_external_ram(ptr)) return;
+
+  uint32_t start_addr = (uint32_t)ptr;
+  uint32_t end_addr = start_addr + size;
+
+  // 1. Align start address DOWN to 64-byte boundary
+  uint32_t aligned_start = start_addr & ~(ESP32S3_CACHE_LINE_SIZE - 1);
+
+  // 2. Align end address UP to 64-byte boundary
+  uint32_t aligned_end = (end_addr + ESP32S3_CACHE_LINE_SIZE - 1) & ~(ESP32S3_CACHE_LINE_SIZE - 1);
+  
+  // 3. Calculate adjusted total size
+  uint32_t aligned_len = aligned_end - aligned_start;
+
+  // 4. Fire the hardware preload command
+  // The third parameter (0) targets L1 Data Cache
+  Cache_Start_DCache_Preload(aligned_start, aligned_len, 0);
+}
+// AI-end
+#endif
+
 
 /*
  * Fixed point integer based Perlin noise functions by @dedehai
@@ -825,4 +830,22 @@ uint8_t perlin8(uint16_t x, uint16_t y) {
 
 uint8_t perlin8(uint16_t x, uint16_t y, uint16_t z) {
   return (((perlin3D_raw((uint32_t)x << 8, (uint32_t)y << 8, (uint32_t)z << 8, true) * 2015) >> 10) + 33168) >> 8; //scale to 16 bit, offset, then scale to 8bit
+}
+
+
+namespace PRNG {
+  uint16_t seed = 0x1234;
+
+  uint16_t random16() {
+      uint32_t s = seed;
+      s *= 0x9E37;
+      s ^= s >> 11;
+      seed = (s & 0xFFFF) ^ (s >> 16);
+      return seed;
+  }
+  uint16_t random16(uint16_t lim) { return ((uint32_t)random16() * lim) >> 16; }
+  uint16_t random16(uint16_t min, uint16_t lim) { uint16_t delta = lim - min; return random16(delta) + min; }
+  uint8_t random8() { return random16() & 0xFF; }
+  uint8_t random8(uint8_t lim) { return (uint8_t)(((uint16_t)random8() * lim) >> 8); }
+  uint8_t random8(uint8_t min, uint8_t lim) { uint8_t delta = lim - min; return random8(delta) + min; }
 }

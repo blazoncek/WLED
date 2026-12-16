@@ -9,6 +9,7 @@
 */
 #include "wled.h"
 
+#ifndef WLED_DISABLE_2D
 // setUpMatrix() - constructs ledmap array from matrix of panels with WxH pixels
 // this converts physical (possibly irregular) LED arrangement into well defined
 // array of logical pixels: fist entry corresponds to left-topmost logical pixel
@@ -18,8 +19,7 @@
 // but ledmap takes care of that. ledmap is constructed upon initialization
 // so matrix should disable regular ledmap processing
 // WARNING: effect drawing has to be suspended (strip.suspend()) or must be called from loop() context
-void WS2812FX::setUpMatrix() {
-#ifndef WLED_DISABLE_2D
+bool WS2812FX::setUpMatrix() {
   // isMatrix is set in cfg.cpp or set.cpp
   if (isMatrix) {
     // calculate width dynamically because it may have gaps
@@ -37,66 +37,76 @@ void WS2812FX::setUpMatrix() {
     // safety check
     if (Segment::maxWidth * Segment::maxHeight > MAX_LEDS || Segment::maxWidth > 255 || Segment::maxHeight > 255 || Segment::maxWidth <= 1 || Segment::maxHeight <= 1) {
       DEBUG_PRINTLN(F("2D Bounds error."));
-      isMatrix = false;
-      Segment::maxWidth = _length;
-      Segment::maxHeight = 1;
-      panel.clear(); // release memory allocated by panels
-      panel.shrink_to_fit(); // release memory if allocated
-      resetSegments();
-      return;
+      goto _fail;
     }
 
-    customMappingSize = 0; // prevent use of mapping if anything goes wrong
+    // we will try to load a "gap" array (a JSON file)
+    // the array has to have the same amount of values as mapping array (or larger)
+    // "gap" array is used while building ledmap (mapping array)
+    // and discarded afterwards as it has no meaning after the process
+    // content of the file is just raw JSON array in the form of [val1,val2,val3,...]
+    // there are no other "key":"value" pairs in it
+    // allowed values are: -1 (missing pixel/no LED attached), 0 (inactive/unused pixel), 1 (active/used pixel)
+    const unsigned matrixSize = Segment::maxWidth * Segment::maxHeight; // less or equal to getLengthTotal()
+    char fileName[32]; strcpy_P(fileName, PSTR("/2d-gaps.json"));
+    File f = WLED_FS.open(fileName, "r");
+    //std::vector<int8_t> gapTable; // RAII temporary buffer
+    DynamicBuffer gapTable; // RAII temporary buffer
+
+    if (f) {
+      DEBUG_PRINTLN(F("Loading gaps."));
+      if (f.find("[")) {
+        size_t gapSize = 0;
+        size_t pos = f.position();
+        // count elements first to know how much to allocate
+        char token[32]; strcpy_P(token, PSTR(" \n\r\t,-01"));
+        while (f.available()) {
+          char c = f.read();
+          if (strchr(token, c) == nullptr) break; // invalid character, stop
+          if (c == ',') gapSize++;
+        }
+        gapSize++;  // there's one more entry than there is commas
+        if (gapSize >= matrixSize) {
+          f.seek(pos);
+          if (gapTable.resize(gapSize) == gapSize) {
+            memset(gapTable.data(), 1, gapSize);  // fill with 1s
+            pos = 0;
+            while (f.available() && pos < gapSize) {
+              size_t n = f.readBytesUntil(',', token, sizeof(token)-1);
+              token[n] = '\0';
+              if (n < sizeof(token)-1) gapTable[pos++] = (int8_t)constrain(strtol(token, nullptr, 10), -1, 1);
+              if (strchr(token, ']') != nullptr) break; // end of array
+            }
+            DEBUG_PRINTLN(F("Gaps loaded."));
+          } else {
+            DEBUG_PRINTLN(F("Out of memory."));
+          }
+        } else {
+          DEBUG_PRINTLN(F("Gapfile too small."));
+        }
+      }
+      f.close();
+    } else if (panel.size() == 1 && !panel[0].bottomStart && !panel[0].rightStart && !panel[0].serpentine && !panel[0].vertical) {
+      // if we only have one panel that starts at top-left and is not serpentine and vertically oriented then don't bother with ledmap
+      DEBUG_PRINTLN(F("Ledmap not needed."));
+      return false;
+    }
 
     DEBUG_PRINTLN(F("Creating 2D ledmap"));
-    p_free(customMappingTable);
     // Segment::maxWidth and Segment::maxHeight are set according to panel layout
     // and the product will include at least all leds in matrix
     // if actual LEDs are more, getLengthTotal() will return correct number of LEDs
-    customMappingTable = static_cast<uint16_t*>(p_malloc(sizeof(uint16_t)*getLengthTotal()));
+    customMappingTable = static_cast<uint16_t*>(allocate_buffer(sizeof(uint16_t)*getLengthTotal(), BFRALLOC_PREFER_PSRAM));
 
     if (customMappingTable) {
       customMappingSize = getLengthTotal();
       DEBUG_PRINTF_P(PSTR("ledmap allocated: %uB @ %p\n"), customMappingSize * sizeof(uint16_t), customMappingTable);
 
       // fill with empty in case we don't fill the entire matrix
-      unsigned matrixSize = Segment::maxWidth * Segment::maxHeight; // less or equal to getLengthTotal()
       for (unsigned i = 0; i < matrixSize; i++) customMappingTable[i] = 0xFFFFU;
       for (unsigned i = matrixSize; i < customMappingSize; i++) customMappingTable[i] = i; // trailing LEDs for ledmap (after matrix) if it exist
-      // we will try to load a "gap" array (a JSON file)
-      // the array has to have the same amount of values as mapping array (or larger)
-      // "gap" array is used while building ledmap (mapping array)
-      // and discarded afterwards as it has no meaning after the process
-      // content of the file is just raw JSON array in the form of [val1,val2,val3,...]
-      // there are no other "key":"value" pairs in it
-      // allowed values are: -1 (missing pixel/no LED attached), 0 (inactive/unused pixel), 1 (active/used pixel)
-      char    fileName[32]; strcpy_P(fileName, PSTR("/2d-gaps.json"));
-      bool    isFile = WLED_FS.exists(fileName);
-      size_t  gapSize = 0;
-      int8_t *gapTable = nullptr;
 
-      if (isFile && requestJSONBufferLock(20)) {
-        DEBUG_PRINT(F("Reading LED gap from "));
-        DEBUG_PRINTLN(fileName);
-        // read the array into global JSON buffer
-        if (readObjectFromFile(fileName, nullptr, pDoc)) {
-          // the array is similar to ledmap, except it has only 3 values:
-          // -1 ... missing pixel (do not increase pixel count)
-          //  0 ... inactive pixel (it does count, but should be mapped out (-1))
-          //  1 ... active pixel (it will count and will be mapped)
-          JsonArray map = pDoc->as<JsonArray>();
-          gapSize = map.size();
-          if (!map.isNull() && gapSize >= matrixSize) { // not an empty map
-            gapTable = static_cast<int8_t*>(p_malloc(gapSize));
-            if (gapTable) for (size_t i = 0; i < gapSize; i++) {
-              gapTable[i] = constrain(map[i], -1, 1);
-            }
-          }
-        }
-        DEBUG_PRINTLN(F("Gaps loaded."));
-        releaseJSONBufferLock();
-      }
-
+      // create ledmap using gap file if it exists 
       unsigned x, y, pix=0; //pixel
       for (const Panel &p : panel) {
         unsigned h = p.vertical ? p.height : p.width;
@@ -107,14 +117,11 @@ void WS2812FX::setUpMatrix() {
             x = (p.vertical?p.bottomStart:p.rightStart) ? h-i-1 : i;
             x = p.serpentine && j%2 ? h-x-1 : x;
             size_t index = (p.yOffset + (p.vertical?x:y)) * Segment::maxWidth + p.xOffset + (p.vertical?y:x);
-            if (!gapTable || (gapTable && gapTable[index] >  0)) customMappingTable[index] = pix; // a useful pixel (otherwise -1 is retained)
-            if (!gapTable || (gapTable && gapTable[index] >= 0)) pix++; // not a missing pixel
+            if (!gapTable.size() || (index < gapTable.size() && gapTable[index] >  0)) customMappingTable[index] = pix; // a useful pixel (otherwise -1 is retained)
+            if (!gapTable.size() || (index < gapTable.size() && gapTable[index] >= 0)) pix++; // not a missing pixel
           }
         }
       }
-
-      // delete gap array as we no longer need it
-      p_free(gapTable);
 
       #ifdef WLED_DEBUG
       DEBUG_PRINTLN(F("Matrix ledmap:"));
@@ -123,37 +130,37 @@ void WS2812FX::setUpMatrix() {
       }
       DEBUG_PRINTLN();
       #endif
+      return true;
     } else { // memory allocation error
       DEBUG_PRINTLN(F("ERROR 2D LED map allocation error."));
-      isMatrix = false;
-      panel.clear();
-      Segment::maxWidth = _length;
-      Segment::maxHeight = 1;
-      resetSegments();
     }
   }
-#else
-  isMatrix = false; // no matter what config says
-#endif
-}
 
+_fail:
+  isMatrix = false;
+  Segment::maxWidth = _length;
+  Segment::maxHeight = 1;
+  panel.clear(); // release memory allocated by panels
+  panel.shrink_to_fit(); // release memory if allocated
+  resetSegments();
+  return false;
+}
 
 ///////////////////////////////////////////////////////////
 // Segment:: routines
 ///////////////////////////////////////////////////////////
 
-#ifndef WLED_DISABLE_2D
 // pixel is clipped if it falls outside clipping range
 // if clipping start > stop the clipping range is inverted
-bool Segment::isPixelXYClipped(int x, int y) const {
-  if (blendingStyle != BLEND_STYLE_FADE && isInTransition() && _clipStart != _clipStop) {
+bool Segment::isPixelXYClipped(unsigned x, unsigned y) const {
+  if (transitionStyle != TRANSITION_FADE && isInTransition() && _clipStart != _clipStop) {
     const bool invertX = _clipStart  > _clipStop;
     const bool invertY = _clipStartY > _clipStopY;
-    const int  cStartX = invertX ? _clipStop   : _clipStart;
-    const int  cStopX  = invertX ? _clipStart  : _clipStop;
-    const int  cStartY = invertY ? _clipStopY  : _clipStartY;
-    const int  cStopY  = invertY ? _clipStartY : _clipStopY;
-    if (blendingStyle == BLEND_STYLE_FAIRY_DUST) {
+    const unsigned cStartX = invertX ? _clipStop   : _clipStart;
+    const unsigned cStopX  = invertX ? _clipStart  : _clipStop;
+    const unsigned cStartY = invertY ? _clipStopY  : _clipStartY;
+    const unsigned cStopY  = invertY ? _clipStartY : _clipStopY;
+    if (transitionStyle == TRANSITION_FAIRY_DUST) {
       const unsigned width = cStopX - cStartX;          // assumes full segment width (faster than virtualWidth())
       const unsigned len = width * (cStopY - cStartY);  // assumes full segment height (faster than virtualHeight())
       if (len < 2) return false;
@@ -161,82 +168,70 @@ bool Segment::isPixelXYClipped(int x, int y) const {
       const unsigned pos = (shuffled * 0xFFFFU) / len;
       return progress() <= pos;
     }
-    if (blendingStyle == BLEND_STYLE_CIRCULAR_IN || blendingStyle == BLEND_STYLE_CIRCULAR_OUT) {
-      const int cx   = (cStopX-cStartX+1) / 2;
-      const int cy   = (cStopY-cStartY+1) / 2;
-      const bool out = (blendingStyle == BLEND_STYLE_CIRCULAR_OUT);
+    if (transitionStyle == TRANSITION_CIRCULAR_IN || transitionStyle == TRANSITION_CIRCULAR_OUT) {
+      const unsigned cx   = (cStopX-cStartX+1) / 2;
+      const unsigned cy   = (cStopY-cStartY+1) / 2;
+      const bool     out  = (transitionStyle == TRANSITION_CIRCULAR_OUT);
       const unsigned prog = out ? progress() : 0xFFFFU - progress();
-      int radius2    = max(cx, cy) * prog / 0xFFFF;
+      unsigned radius2    = max(cx, cy) * prog / 0xFFFF;
       radius2 = 2 * radius2 * radius2;
       if (radius2 == 0) return out;
       const int dx = x - cx;
       const int dy = y - cy;
-      const bool outside = dx * dx + dy * dy > radius2;
+      const bool outside = (unsigned)(dx * dx + dy * dy) > radius2;
       return out ? outside : !outside;
     }
     bool xInside = (x >= cStartX && x < cStopX); if (invertX) xInside = !xInside;
     bool yInside = (y >= cStartY && y < cStopY); if (invertY) yInside = !yInside;
-    const bool clip = blendingStyle == BLEND_STYLE_OUTSIDE_IN ? xInside || yInside : xInside && yInside;
+    const bool clip = transitionStyle == TRANSITION_OUTSIDE_IN ? xInside || yInside : xInside && yInside;
     return !clip;
   }
   return false;
 }
 
-void Segment::setPixelColorXY(int x, int y, CRGBA col) const
-{
-  if (!isActive()) return; // not active
-  if (x >= (int)vWidth() || y >= (int)vHeight() || x < 0 || y < 0) return;  // if pixel would fall out of virtual segment just exit
-  setPixelColorXYRaw(x, y, col);
-}
-
-#ifdef WLED_USE_AA_PIXELS
-// anti-aliased version of setPixelColorXY()
-void Segment::setPixelColorXY(float x, float y, uint32_t col, bool aa) const
-{
-  if (!isActive()) return; // not active
-  if (x<0.0f || x>1.0f || y<0.0f || y>1.0f) return; // not normalized
-
-  float fX = x * (vWidth()-1);
-  float fY = y * (vHeight()-1);
-  if (aa) {
-    unsigned xL = roundf(fX-0.49f);
-    unsigned xR = roundf(fX+0.49f);
-    unsigned yT = roundf(fY-0.49f);
-    unsigned yB = roundf(fY+0.49f);
-    float    dL = (fX - xL)*(fX - xL);
-    float    dR = (xR - fX)*(xR - fX);
-    float    dT = (fY - yT)*(fY - yT);
-    float    dB = (yB - fY)*(yB - fY);
-    uint32_t cXLYT = getPixelColorXY(xL, yT);
-    uint32_t cXRYT = getPixelColorXY(xR, yT);
-    uint32_t cXLYB = getPixelColorXY(xL, yB);
-    uint32_t cXRYB = getPixelColorXY(xR, yB);
-
-    if (xL!=xR && yT!=yB) {
-      setPixelColorXY(xL, yT, color_blend(col, cXLYT, uint8_t(sqrtf(dL*dT)*255.0f))); // blend TL pixel
-      setPixelColorXY(xR, yT, color_blend(col, cXRYT, uint8_t(sqrtf(dR*dT)*255.0f))); // blend TR pixel
-      setPixelColorXY(xL, yB, color_blend(col, cXLYB, uint8_t(sqrtf(dL*dB)*255.0f))); // blend BL pixel
-      setPixelColorXY(xR, yB, color_blend(col, cXRYB, uint8_t(sqrtf(dR*dB)*255.0f))); // blend BR pixel
-    } else if (xR!=xL && yT==yB) {
-      setPixelColorXY(xR, yT, color_blend(col, cXLYT, uint8_t(dL*255.0f))); // blend L pixel
-      setPixelColorXY(xR, yT, color_blend(col, cXRYT, uint8_t(dR*255.0f))); // blend R pixel
-    } else if (xR==xL && yT!=yB) {
-      setPixelColorXY(xR, yT, color_blend(col, cXLYT, uint8_t(dT*255.0f))); // blend T pixel
-      setPixelColorXY(xL, yB, color_blend(col, cXLYB, uint8_t(dB*255.0f))); // blend B pixel
-    } else {
-      setPixelColorXY(xL, yT, col); // exact match (x & y land on a pixel)
-    }
-  } else {
-    setPixelColorXY(uint16_t(roundf(fX)), uint16_t(roundf(fY)), col);
+void Segment::setStripPixelColorXY(unsigned x, unsigned y, const CRGBA &c) const {
+  // TODO: for now ignore W, CCT and opacity
+  const auto XY = [](unsigned X, unsigned Y){ return X + Y*Segment::maxWidth; };
+  const unsigned revX = reverse   ? vWidth()  - x - 1 : x;
+  const unsigned revY = reverse_y ? vHeight() - y - 1 : y;
+  const unsigned baseX = start  + revX;
+  const unsigned baseY = startY + revY;
+  const uint32_t col = hasWhite() ? c.color32 : (uint32_t)c;  // explicit cast strips alpha/white channel
+  size_t indx = XY(baseX, baseY); // absolute address on strip
+  // TODO: for now ignore W, CCT and opacity
+  strip.setPixelColor(indx, col);
+  // Apply mirroring
+  if (mirror || mirror_y) {
+    const unsigned mirrorX = start  + width()  - revX - 1;
+    const unsigned mirrorY = startY + height() - revY - 1;
+    const size_t idxMX = XY(transpose ? baseX : mirrorX, transpose ? mirrorY : baseY);
+    const size_t idxMY = XY(transpose ? mirrorX : baseX, transpose ? baseY : mirrorY);
+    const size_t idxMM = XY(mirrorX, mirrorY);
+    if (mirror)             strip.setPixelColor(idxMX, col);
+    if (mirror_y)           strip.setPixelColor(idxMY, col);
+    if (mirror && mirror_y) strip.setPixelColor(idxMM, col);
   }
 }
-#endif
 
-// returns RGBW values of pixel
-CRGBA Segment::getPixelColorXY(int x, int y) const {
-  if (!isActive()) return 0; // not active
-  if (x >= (int)vWidth() || y >= (int)vHeight() || x<0 || y<0) return 0;  // if pixel would fall out of virtual segment just exit
-  return getPixelColorXYRaw(x,y);
+void Segment::setPixelColorXY(unsigned x, unsigned y, CRGBA col) const {
+  if (!isActive() || x >= vWidth() || y >= vHeight()) return; // if segment is inactive or pixel would fall out of virtual segment just exit
+  if (pixels) setPixelColorXYRaw(x, y, col);
+  else setStripPixelColorXY(x, y, col);
+}
+
+// returns RGB values of pixel
+CRGBA Segment::getPixelColorXY(unsigned x, unsigned y) const {
+  if (!isActive() || x >= vWidth() || y >= vHeight()) return 0; // if segment is inactive or pixel would fall out of virtual segment just exit
+  if (pixels) return getPixelColorXYRaw(x, y);
+  else {
+    const auto XY = [](unsigned X, unsigned Y){ return X + Y*Segment::maxWidth; };
+    const unsigned revX = reverse   ? vWidth()  - x - 1 : x;
+    const unsigned revY = reverse_y ? vHeight() - y - 1 : y;
+    const unsigned baseX = start  + revX;
+    const unsigned baseY = startY + revY;
+    size_t indx = XY(baseX, baseY); // absolute address on strip
+    return strip.getPixelColor(indx);
+  }
 }
 
 // 2D blurring, can be asymmetrical
@@ -244,18 +239,23 @@ void Segment::blur2D(uint8_t blur_x, uint8_t blur_y, bool smear) const {
   if (!isActive()) return; // not active
   const unsigned cols = vWidth();
   const unsigned rows = vHeight();
+
+  // support bufferless segment
+  void  (Segment::*setPixelXY)(unsigned, unsigned, const CRGBA&) const = pixels ? &Segment::setPixelColorXYRaw : &Segment::setStripPixelColorXY;
+  CRGBA (Segment::*getPixelXY)(unsigned, unsigned) const               = pixels ? &Segment::getPixelColorXYRaw : &Segment::getPixelColorXY;
+
   if (blur_x) {
     const uint8_t keepx = smear ? 255 : 255 - blur_x;
     const uint8_t seepx = blur_x >> (1 + smear);
     for (unsigned row = 0; row < rows; row++) { // blur rows (x direction)
       CRGBA carryover = BLACK;
       for (unsigned x = 0; x < cols; x++) {
-        CRGBA cur = getPixelColorXYRaw(x, row);
+        CRGBA cur = (this->*getPixelXY)(x, row);
         CRGBA part = cur.scale8(seepx); // we are assuming RGBW pixels here as we also want to blur alpha channel
         cur.nscale8(keepx);
         cur += carryover;
-        if (x > 0) addPixelColorXYRaw(x - 1, row, part);
-        setPixelColorXYRaw(x, row, cur); // first pixel
+        if (x > 0) (this->*setPixelXY)(x - 1, row, (this->*getPixelXY)(x - 1, row).add(part));
+        (this->*setPixelXY)(x, row, cur); // first pixel
         carryover = part;
       }
     }
@@ -266,12 +266,12 @@ void Segment::blur2D(uint8_t blur_x, uint8_t blur_y, bool smear) const {
     for (unsigned col = 0; col < cols; col++) {
       CRGBA carryover = BLACK;
       for (unsigned y = 0; y < rows; y++) {
-        CRGBA cur = getPixelColorXYRaw(col, y);
+        CRGBA cur = (this->*getPixelXY)(col, y);
         CRGBA part = cur.scale8(seepy);
         cur.nscale8(keepy);
         cur += carryover;
-        if (y > 0) addPixelColorXYRaw(col, y - 1, part);
-        setPixelColorXYRaw(col, y, cur); // first pixel
+        if (y > 0) (this->*setPixelXY)(col, y - 1, (this->*getPixelXY)(col, y - 1).add(part));
+        (this->*setPixelXY)(col, y, cur); // first pixel
         carryover = part;
       }
     }
@@ -353,6 +353,11 @@ void Segment::moveX(int delta, bool wrap) const {
   const int vH = vHeight();  // segment height in logical pixels (is always >= 1)
   int absDelta = abs(delta);
   if (absDelta >= vW) return;
+
+  // support bufferless segment
+  void  (Segment::*setPixelXY)(unsigned, unsigned, const CRGBA&) const = pixels ? &Segment::setPixelColorXYRaw : &Segment::setStripPixelColorXY;
+  CRGBA (Segment::*getPixelXY)(unsigned, unsigned) const               = pixels ? &Segment::getPixelColorXYRaw : &Segment::getPixelColorXY;
+
   CRGBA newPxCol[vW];
   int newDelta;
   int stop = vW;
@@ -367,9 +372,9 @@ void Segment::moveX(int delta, bool wrap) const {
     for (int x = 0; x < stop; x++) {
       int srcX = x + newDelta;
       if (wrap) srcX %= vW; // Wrap using modulo when `wrap` is true
-      newPxCol[x] = getPixelColorXYRaw(srcX, y);
+      newPxCol[x] = (this->*getPixelXY)(srcX, y);
     }
-    for (int x = 0; x < stop; x++) setPixelColorXYRaw(x + start, y, newPxCol[x]);
+    for (int x = 0; x < stop; x++) (this->*setPixelXY)(x + start, y, newPxCol[x]);
   }
 }
 
@@ -380,6 +385,11 @@ void Segment::moveY(int delta, bool wrap) const {
   const int vH = vHeight();  // segment height in logical pixels (is always >= 1)
   int absDelta = abs(delta);
   if (absDelta >= vH) return;
+
+  // support bufferless segment
+  void  (Segment::*setPixelXY)(unsigned, unsigned, const CRGBA&) const = pixels ? &Segment::setPixelColorXYRaw : &Segment::setStripPixelColorXY;
+  CRGBA (Segment::*getPixelXY)(unsigned, unsigned) const               = pixels ? &Segment::getPixelColorXYRaw : &Segment::getPixelColorXY;
+
   CRGBA newPxCol[vH];
   int newDelta;
   int stop = vH;
@@ -394,10 +404,10 @@ void Segment::moveY(int delta, bool wrap) const {
     for (int y = 0; y < stop; y++) {
       int srcY = y + newDelta;
       if (wrap) srcY %= vH; // Wrap using modulo when `wrap` is true
-      newPxCol[y] = getPixelColorXYRaw(x, srcY);
+      newPxCol[y] = (this->*getPixelXY)(x, srcY);
     }
-    for (int y = 0; y < stop; y++) setPixelColorXYRaw(x, y + start, newPxCol[y]);
-  }
+    for (int y = 0; y < stop; y++) (this->*setPixelXY)(x, y + start, newPxCol[y]);
+  }  
 }
 
 // move() - move all pixels in desired direction delta number of pixels
@@ -418,93 +428,302 @@ void Segment::move(unsigned dir, unsigned delta, bool wrap) const {
   }
 }
 
+// 10.6 fixed point math
+constexpr int FP_SHIFT = 6;
+constexpr int FP_ONE   = (1 << FP_SHIFT);
+constexpr int FP_HALF  = (FP_ONE >> 1);
+
+// AI: AI generated code
+// Sliding-window horizontal box blur.
+static void __attribute__((optimize("O2"))) boxBlurHorizontal(const uint8_t *src, uint8_t *dst, int width, int height, int radius) {
+  const int window = 2 * radius + 1;
+
+  for (int y = 0; y < height; y++) {
+    const uint8_t *s = src + y * width;
+    uint8_t *d = dst + y * width;
+    uint32_t sum = 0;
+
+    // Initial window. The temporary buffer has a transparent margin,
+    // so using a full window divisor is appropriate.
+    for (int x = 0; x <= radius; x++) {
+      if (x < width) sum += s[x];
+    }
+
+    for (int x = 0; x < width; x++) {
+      d[x] = (uint8_t)(sum / window);
+
+      const int prevX = x - radius;
+      const int nextX = x + radius + 1;
+
+      if ((unsigned)nextX < (unsigned)width) sum += s[nextX];
+      if ((unsigned)prevX < (unsigned)width) sum -= s[prevX];
+    }
+  }
+}
+
+// Sliding-window vertical box blur.
+static void __attribute__((optimize("O2"))) boxBlurVertical(const uint8_t *src, uint8_t *dst, int width, int height, int radius) {
+  const int window = 2 * radius + 1;
+
+  for (int x = 0; x < width; x++) {
+    uint32_t sum = 0;
+
+    // Initial window.
+    for (int y = 0; y <= radius; y++) {
+      if (y < height) sum += src[y * width + x];
+    }
+
+    for (int y = 0; y < height; y++) {
+      dst[y * width + x] = (uint8_t)(sum / window);
+
+      const int nextY = y - radius;
+      const int prevY = y + radius + 1;
+
+      if ((unsigned)nextY < (unsigned)height) sum -= src[nextY * width + x];
+      if ((unsigned)prevY < (unsigned)height) sum += src[prevY * width + x];
+    }
+  }
+}
+// AI: end of AI generated code
+
 // Draws filled ellipse or circle (with smooth edges) at (cx,cy) with given radii (in 10.6 fixed point notation) and color
-void Segment::fillEllipse(int16_t cx, int16_t cy, uint16_t rx, uint16_t ry, CRGBA color, bool wrapX, bool wrapY) const {
+// blur radius is given in pixel coordinates to simplify blurring
+void __attribute__((optimize("O2"))) Segment::drawEllipse(int16_t cx, int16_t cy, uint16_t rx, uint16_t ry, CRGBA color, bool fill, bool wrapX, bool wrapY, uint8_t blurRadius) const {
   if (!isActive() || rx + ry == 0) return; // not active
-  const unsigned vW = vWidth();   // segment width in logical pixels (can be 0 if segment is inactive)
-  const unsigned vH = vHeight();  // segment height in logical pixels (is always >= 1)
-  auto mul106 = [](int16_t a, int16_t b) { return ((int32_t)a * b) >> 6; };       // 10.6 fixed point multiplication
-  auto int106 = [](int16_t a)            { return (int16_t)((int32_t)a >> 6); };  // convert 10.6 fixed point to integer
+  const int vW = vWidth();   // segment width in logical pixels (can be 0 if segment is inactive)
+  const int vH = vHeight();  // segment height in logical pixels (is always >= 1)
+  auto int106 = [](int32_t a) { return (int16_t)((a >= 0 ? a : -((-a) + FP_ONE - 1)) / FP_ONE); };  // convert 10.6 fixed point to integer (floor()ed when negative)
+  //auto int106 = [](int32_t a) { int32_t s=(a<0?-1:1); return (int16_t)(s * ((s*a) >> FP_SHIFT)); }; // convert 10.6 fixed point to integer (floor()ed when negative)
+
+  if (rx >= vW * FP_HALF || ry >= vH * FP_HALF) return; // too big
+
+  if (blurRadius > 0) {
+    // to prevent large allocations and slowdowns limit ellipse radius and blur radius to 5 (hard limit) when blurring
+    #ifdef WLED_ENABLE_LARGE_ELLIPSE
+    constexpr int maxBlurRadius = 15; // may allow future 4.4 fixed point radius
+    #else
+    constexpr int maxEllipseRadius = 5 * FP_ONE;
+    constexpr int maxBlurRadius = 5;
+    rx = min<uint16_t>(rx, maxEllipseRadius);
+    ry = min<uint16_t>(ry, maxEllipseRadius);
+    #endif
+    if (blurRadius > maxBlurRadius) blurRadius = maxBlurRadius;
+  }
 
   // pre-calculate drawing bounds
   const int32_t pxMin = int106(cx - rx);              // minimum pixel coordinate for drawing; rounded down
-  const int32_t pxMax = int106(cx + rx + (1<<6) - 1); // maximum pixel coordinate for drawing; rounded up
+  const int32_t pxMax = int106(cx + rx + FP_ONE - 1); // maximum pixel coordinate for drawing; rounded up
   const int32_t pyMin = int106(cy - ry);              // minimum pixel coordinate for drawing; rounded down
-  const int32_t pyMax = int106(cy + ry + (1<<6) - 1); // maximum pixel coordinate for drawing; rounded up
-  const int32_t rxSq  = mul106(rx, rx);
-  const int32_t rySq  = mul106(ry, ry);
+  const int32_t pyMax = int106(cy + ry + FP_ONE - 1); // maximum pixel coordinate for drawing; rounded up
+  const int32_t rxSq  = rx * rx;
+  const int32_t rySq  = ry * ry;
 
-  //DEBUG_PRINTF_P(PSTR("Draw ellipse cx=%d cy=%d rx=%d ry=%d pxMin=%d pxMax=%d pyMin=%d pyMax=%d\n"), cx, cy, rx, ry, pxMin, pxMax, pyMin, pyMax);
+  // support bufferless segment
+  void  (Segment::*setPixelXY)(unsigned, unsigned, const CRGBA&) const = pixels ? &Segment::setPixelColorXYRaw : &Segment::setStripPixelColorXY;
+  CRGBA (Segment::*getPixelXY)(unsigned, unsigned) const               = pixels ? &Segment::getPixelColorXYRaw : &Segment::getPixelColorXY;
 
-  // traverse all pixels within bounding box and check if they are within ellipse radius
-  for (int y = pyMin; y < pyMax; y++) {
-    const int32_t dy = (y << 6) - cy;
-    for (int x = pxMin; x < pxMax; x++) {
-      const int32_t dx = (x << 6) - cx;
-      const int32_t dist = (mul106(dx,dx)*256/rxSq) + (mul106(dy,dy)*256/rySq);
-      if (dist > 384) continue; // outside ellipse (actually it should be 256 but that will render a smaller ellipse)
-      int32_t px = x;
-      int32_t py = y;
-      if (wrapX) {
-        while (px < 0)        px += vW;
-        while (px >= (int)vW) px -= vW;
-      }
-      if (wrapY) {
-        while (py < 0)        py += vH;
-        while (py >= (int)vH) py -= vH;
-      }
-      if ((unsigned)px < vW && (unsigned)py < vH) {
-        if (dist > 192) { // may need tweaking!
-          CRGBA c = color;
-          uint8_t alpha = 448 - dist; // may need tweaking!
-          SEGMENT.blendPixelColorXYRaw(px, py, c/*.setOpacity(alpha)*/, alpha); // may need tweaking!
-        } else SEGMENT.setPixelColorXYRaw(px, py, color);
-      }
-    }
-  }
-};
-
-// https://gamedev.stackexchange.com/questions/176036/how-to-draw-a-smoother-solid-fill-circle
-// draws a circle at (cx,cy) with given radius (in 10.6 fixed point notation) and color
-void Segment::drawCircle(int16_t cx, int16_t cy, uint16_t radius, CRGBA col, bool soft, bool wrapX, bool wrapY) const {
-  if (!isActive() || radius == 0) return; // not active
-  const unsigned vW = vWidth();   // segment width in logical pixels (can be 0 if segment is inactive)
-  const unsigned vH = vHeight();  // segment height in logical pixels (is always >= 1)
-  auto int106 = [](int16_t a)            { return (int16_t)((int32_t)a >> 6); };  // convert 10.6 fixed point to integer
-  auto mul106 = [](int16_t a, int16_t b) { return ((int32_t)a * b) >> 6; };       // 10.6 fixed point multiplication
-
-  if ((unsigned)int106(radius) > min(vW, vH)/2) return; // too large
-
+  // draws a single point
   auto plot = [&](int x, int y, uint8_t b) {
     if (wrapX) {
-      while (x < 0)        x += vW;
-      while (x >= (int)vW) x -= vW;
+      if (x < 0)   x += vW;
+      if (x >= vW) x -= vW;
     }
     if (wrapY) {
-      while (y < 0)        y += vH;
-      while (y >= (int)vH) y -= vH;
+      if (y < 0)   y += vH;
+      if (y >= vH) y -= vH;
     }
-    if ((unsigned)x < vW && (unsigned)y < vH) {
-      if (b < 255) blendPixelColorXYRaw(x, y, col, b);
-      else         addPixelColorXYRaw(x, y, col);
+    if ((unsigned)x < (unsigned)vW && (unsigned)y < (unsigned)vH) {
+      CRGBA c = color;
+      if (b < 255) c.nblend((this->*getPixelXY)(x, y), (uint8_t)(255 - b)); // using blend instead of add to overcome fadeToBlack/fadeOut (of entire segment) saturation increase
+      (this->*setPixelXY)(x, y, c);
     }
   };
 
-  cx = int106(cx+(1<<5)); // round to nearest integer
-  cy = int106(cy+(1<<5)); // round to nearest integer
+  // AI: AI generated code (hand-tuned by human)
+  if (blurRadius > 0) {
+    // Blurred path.
+    // 1st we draw ellipse's transparency "pixels" into temporary buffer (large enough to contain final blurred ellipse)
+    // then we apply two-pass box-blur (horizontal then vertical) to "soften" the transparency pixels
+    // when blur is done we transfer temporary buffer to Segment canvas using plot lambda which only depends on transarency
 
-  const int r = int106(radius+(1<<5)); // round radius to nearest integer
+    const int bufferMinX    = pxMin - blurRadius;
+    const int bufferMinY    = pyMin - blurRadius;
+    const int bufferWidth   = (pxMax - pxMin + 1) + 2 * blurRadius;
+    const int bufferHeight  = (pyMax - pyMin + 1) + 2 * blurRadius;
+    const size_t bufferSize = (size_t)bufferWidth * bufferHeight;
+
+    // The temporary buffer contains only ellipse's pixel brightness/opacity to minimize memory requirements.
+    // It is enlarged by radius on all sides so the box-blur kernel is not clipped.
+
+    #ifdef WLED_ENABLE_LARGE_ELLIPSE
+    // heap implementation in case we'd blur larger ellipses
+    DynamicBuffer _b(bufferSize);
+    DynamicBuffer _s(bufferSize);
+    if (!_b.size() || !_s.size()) return;
+    uint8_t *buffer = static_cast<uint8_t*>(_b.data());
+    uint8_t *scratch = static_cast<uint8_t*>(_s.data());
+    #else
+    // implementation with stack allocated buffers since they will not be larger than 400 bytes (800 bytes of stack used)
+    uint8_t buffer[bufferSize];
+    uint8_t scratch[bufferSize];
+    #endif
+    memset(buffer, 0, bufferSize);
+
+    // Draw the ellipse into the temporary coverage buffer.
+    auto tempPlot = [&](int x, int y, uint8_t b) {
+      const int bx = x - bufferMinX;
+      const int by = y - bufferMinY;
+      if ((unsigned)bx < (unsigned)bufferWidth && (unsigned)by < (unsigned)bufferHeight) {
+        uint8_t &dst = buffer[by * bufferWidth + bx];
+        // Multiple ellipse edge samples may address the same pixel.
+        // Keep the strongest coverage, matching the original plot semantics.
+        if (b > dst) dst = b;
+      }
+    };
+
+    // Rasterize the ellipse into the temporary buffer.
+    for (int y = pyMin; y <= pyMax; y++) {
+      const int32_t dy = (y << FP_SHIFT) - cy + FP_HALF;
+      const int32_t dySq = dy * dy;
+      if (dySq >= rySq) continue;
+
+      const uint32_t xSq   = ((int64_t)rxSq * (rySq - dySq)) / rySq;
+      const uint32_t xHalf = sqrt32_bw(xSq);
+
+      const int leftFixed  = cx - xHalf;
+      const int rightFixed = cx + xHalf;
+      const int left       = int106(leftFixed);
+      const int right      = int106(rightFixed);
+
+      if (fill) {
+        for (int x = left + 1; x < right; ++x) {
+          tempPlot(x, y, 255);
+        }
+      }
+
+      uint8_t frac = (leftFixed << (8-FP_SHIFT)) & 0xFF;
+      uint8_t alpha = 255 - frac;
+      if (alpha > 0U) {
+        tempPlot(left, y, alpha);
+        if (!fill) tempPlot(left + 1, y, frac /*255 - alpha*/);
+      }
+
+      if (right != left) {
+        alpha = (rightFixed << (8-FP_SHIFT)) & 0xFF;
+        if (alpha > 0U) {
+          tempPlot(right, y, alpha);
+          if (!fill) tempPlot(right - 1, y, 255 - alpha);
+        }
+      }
+    }
+
+    // Separable box blur: horizontal pass followed by vertical pass.
+    boxBlurHorizontal(buffer, scratch, bufferWidth, bufferHeight, blurRadius);
+    boxBlurVertical(scratch, buffer, bufferWidth, bufferHeight, blurRadius);
+
+    // Transfer the blurred ellipse through the original plot lambda.
+    // This preserves clipping, wrapping and blending with the canvas.
+    for (int y = 0; y < bufferHeight; y++) {
+      for (int x = 0; x < bufferWidth; x++) {
+        const uint8_t coverage = buffer[y * bufferWidth + x];
+        if (coverage) {
+          plot(bufferMinX + x, bufferMinY + y, coverage);
+        }
+      }
+    }
+    return;
+  }
+  // AI: end of AI generated code
+
+  // Fast path: no bluring, draw directly to Segment buffer
+  for (int y = pyMin; y <= pyMax; y++) {
+    // AI: AI generated code (hand-tuned by human)
+    // traverses all "scan" lines calculating "width" of ellipse at each line
+    // Evaluate at the center of the pixel row. Pixel at y covers [y,y+1) area.
+    const int32_t dy = (y << FP_SHIFT) - cy + FP_HALF;
+    const int32_t dySq = dy * dy;
+    if (dySq >= rySq) continue; // out of ellipse
+
+    // x² = rx² * (ry² - dy²) / ry² => ((20.12 * 20.12 ==> 40.24) / 20.12 ==> 20.12)
+    const uint32_t xSq   = ((int64_t)rxSq * (rySq - dySq)) / rySq;
+    const uint32_t xHalf = sqrt32_bw(xSq);  // sqrt(20.12) ==> 10.6
+
+    // x bounds
+    const int leftFixed  = cx - xHalf;  // in 10.6 fixed point
+    const int rightFixed = cx + xHalf;  // in 10.6 fixed point
+    const int left       = int106(leftFixed);
+    const int right      = int106(rightFixed);
+
+    // fill inetrior
+    if (fill) {
+      for (int x = left + 1; x < right; ++x) {
+        plot(x, y, 255);
+      }
+    }
+    // left and right (partially filled) pixel
+    uint8_t frac = (leftFixed << (8-FP_SHIFT)) & 0xFF; // we only have .6 expand to .8
+    uint8_t alpha = 255 - frac;
+    if (alpha > 0U) {
+      plot(left, y, alpha);
+      if (!fill) plot(left+1, y, frac /*255 - alpha*/);
+    }
+    if (right != left) {
+      alpha = (rightFixed << (8-FP_SHIFT)) & 0xFF; // we only have .6 expand to .8
+      if (alpha > 0U) {
+        plot(right, y, alpha);
+        if (!fill) plot(right-1, y, 255 - alpha);
+      }
+    }
+    // AI: end of AI generated code
+  }
+}
+
+// https://gamedev.stackexchange.com/questions/176036/how-to-draw-a-smoother-solid-fill-circle
+// draws a circle at (cx,cy) with given radius (in 10.6 fixed point notation) and color
+void /*__attribute__((optimize("O2")))*/ Segment::drawCircle(int16_t cx, int16_t cy, uint16_t radius, CRGBA color, bool soft, bool wrapX, bool wrapY) const {
+  if (!isActive() || radius == 0) return; // not active
+  const int vW = vWidth();   // segment width in logical pixels (can be 0 if segment is inactive)
+  const int vH = vHeight();  // segment height in logical pixels (is always >= 1)
+  auto int106 = [](int32_t a) { return (int16_t)((a >= 0 ? a : -((-a) + FP_ONE - 1)) / FP_ONE); };  // convert 10.6 fixed point to integer (floor()ed when negative)
+  //auto int106 = [](int32_t a) { int32_t s=(a<0?-1:1); return (int16_t)(s * ((s*a) >> FP_SHIFT)); }; // convert 10.6 fixed point to integer (floor()ed when negative)
+
+  if (int106(radius) > min(vW, vH)/2) return; // too large
+
+  // support bufferless segment
+  void  (Segment::*setPixelXY)(unsigned, unsigned, const CRGBA&) const = pixels ? &Segment::setPixelColorXYRaw : &Segment::setStripPixelColorXY;
+  CRGBA (Segment::*getPixelXY)(unsigned, unsigned) const               = pixels ? &Segment::getPixelColorXYRaw : &Segment::getPixelColorXY;
+
+  // draws a single point
+  auto plot = [&](int x, int y, uint8_t b) {
+    if (wrapX) {
+      if (x < 0)   x += vW;
+      if (x >= vW) x -= vW;
+    }
+    if (wrapY) {
+      if (y < 0)   y += vH;
+      if (y >= vH) y -= vH;
+    }
+    if ((unsigned)x < (unsigned)vW && (unsigned)y < (unsigned)vH) {
+      CRGBA c = color;
+      if (b < 255) c.nblend((this->*getPixelXY)(x, y), (uint8_t)(255 - b)); // using blend instead of add to overcome fadeToBlack/fadeOut (of entire segment) saturation increase
+      (this->*setPixelXY)(x, y, c);
+    }
+  };
+
+  cx = int106(cx + FP_HALF); // round to nearest integer
+  cy = int106(cy + FP_HALF); // round to nearest integer
+
+  const int r = int106(radius + FP_HALF); // round radius to nearest integer
 
   if (soft) {
     // Xiaolin Wu’s algorithm
-    const int rSq = mul106(radius,radius); // in 10.6 fixed point
+    const int rSq = radius * radius; // in 20.12 fixed point
     int x = 0, y = r;
-    unsigned oldFade = 0;
+    uint8_t oldFade = 0;
     while (x < y) {
-      //float yf = sqrtf(float(rsq - x*x)); // needs to be floating point
-      //uint8_t fade = 255 * (ceilf(yf) - yf); // how much color to keep
-      const uint32_t yInt = sqrt32_bw((rSq - ((x*x)<<6))<<6); // 10.6 representation of y = sqrt(r^2 - x^2)
-      const unsigned fade = 255 - ((yInt & 0x3F) << 2);       // how much color to keep (fractional part of yInt)
+      const int32_t xFixed = x << FP_SHIFT;
+      const int32_t yFixed = sqrt32_bw(rSq - (xFixed*xFixed));          // 10.6 representation of y = sqrt(r^2 - x^2)
+      const uint8_t fade   = 255 - ((yFixed << (8 - FP_SHIFT)) & 0xFF); // how much color to keep (fractional part of yInt, expanded from .6 to .8)
       if (oldFade > fade) y--;
       oldFade = fade;
       int px, py;
@@ -521,7 +740,7 @@ void Segment::drawCircle(int16_t cx, int16_t cy, uint16_t radius, CRGBA col, boo
           px = cx + x * dx;
           py = cy + (y - adj) * dy;
         }
-        plot(px, py, (uint8_t)(adj ? fade : 255 - fade));
+        plot(px, py, (adj ? fade : 255 - fade));
       }
       x++;
     }
@@ -531,60 +750,81 @@ void Segment::drawCircle(int16_t cx, int16_t cy, uint16_t radius, CRGBA col, boo
     int y = r, x = 0;
     while (y >= x) {
       // plot the 8 octants
-      for (int i = 0; i < 4; i++) {
-        int dx = (i & 1) ? -x : x;
-        int dy = (i & 2) ? -y : y;
-        plot(cx + dx, cy + dy, 255);
-        plot(cx + dy, cy + dx, 255);
-      }
-      x++;
+      //for (int i = 0; i < 4; i++) {
+      //  int dx = (i & 1) ? -x : x;
+      //  int dy = (i & 2) ? -y : y;
+      //  plot(cx + dx, cy + dy, 255);
+      //  plot(cx + dy, cy + dx, 255);
+      //}
+      plot(cx + x, cy + y, 255);
+      plot(cx + y, cy + x, 255);
+      plot(cx - x, cy + y, 255);
+      plot(cx + y, cy - x, 255);
+      plot(cx + x, cy - y, 255);
+      plot(cx - y, cy + x, 255);
+      plot(cx - x, cy - y, 255);
+      plot(cx - y, cy - x, 255);
       if (d > 0) {
-        y--;
         d += 4 * (x - y) + 10;
+        y--;
       } else {
         d += 4 * x + 6;
       }
+      x++;
     }
   }
 }
 
 // see https://www.geeksforgeeks.org/dsa/midpoint-ellipse-drawing-algorithm/
-void Segment::drawEllipse(int16_t cx, int16_t cy, uint16_t rx, uint16_t ry, CRGBA color, bool wrapX, bool wrapY) const {
+void /*__attribute__((optimize("O2")))*/ Segment::hardEllipse(int16_t cx, int16_t cy, uint16_t rx, uint16_t ry, CRGBA color, bool wrapX, bool wrapY) const {
   if (!isActive() || rx == 0 || ry == 0) return;
-  const unsigned vW = vWidth();   // segment width in logical pixels (can be 0 if segment is inactive)
-  const unsigned vH = vHeight();  // segment height in logical pixels (is always >= 1)
+  const int vW = vWidth();   // segment width in logical pixels (can be 0 if segment is inactive)
+  const int vH = vHeight();  // segment height in logical pixels (is always >= 1)
   // all coodinates and radii are in 10.6 fixed point notation
-  auto int106 = [](int16_t a)            { return (int16_t)((int32_t)a >> 6); };      // convert 12.4 fixed point to integer
-  auto mul106 = [](int16_t a, int16_t b) { return (int16_t)((int32_t)a * b) >> 6; };  // 12.4 fixed point multiplication
+  auto int106 = [](int32_t a)             { return (int16_t)((a >= 0 ? a : -((-a) + FP_ONE - 1)) / FP_ONE); };  // convert 10.6 fixed point to integer (floor()ed when negative)
+  //auto int106 = [](int32_t a)             { int32_t s=(a<0?-1:1); return (int16_t)(s * ((s*a) >> FP_SHIFT)); };  // convert 10.6 fixed point to integer (floor()ed when negative)
+  auto mul106 = [&](int16_t a, int16_t b) { return int106((int32_t)a * b); };       // 10.6 fixed point multiplication (produces 20.12 that needs to be converted to 14.6)
 
-  auto plot   = [&](int32_t x, int32_t y) {
+  // support bufferless segment
+  void  (Segment::*setPixelXY)(unsigned, unsigned, const CRGBA&) const = pixels ? &Segment::setPixelColorXYRaw : &Segment::setStripPixelColorXY;
+
+  // draws a single point
+  auto plot = [&](int32_t x, int32_t y) {
     if (wrapX) {
-      while (x < 0)        x += vW;
-      while (x >= (int)vW) x -= vW;
+      if (x < 0)   x += vW;
+      if (x >= vW) x -= vW;
     }
     if (wrapY) {
-      while (y < 0)        y += vH;
-      while (y >= (int)vH) y -= vH;
+      if (y < 0)   y += vH;
+      if (y >= vH) y -= vH;
     }
-    if ((unsigned)x < vW && (unsigned)y < vH) addPixelColorXYRaw(x, y, color);
-  }; // draws a single point
-
-  auto points = [&](int32_t x, int32_t y) { // draws 4 simertically placed points
-    for (int i = 0; i < 4; i++) {
-      int32_t dx = (i & 1) ? -x : x;
-      int32_t dy = (i & 2) ? -y : y;
-      plot(int106(cx) + dx, int106(cy) + dy);
-    }
+    if ((unsigned)x < (unsigned)vW && (unsigned)y < (unsigned)vH) (this->*setPixelXY)(x, y, color);
   };
 
+  // draws 4 simertically placed points
+  auto points = [&](int32_t x, int32_t y) {
+    int32_t c_x = int106(cx);
+    int32_t c_y = int106(cx);
+    //for (int i = 0; i < 4; i++) {
+    //  int32_t dx = (i & 1) ? -x : x;
+    //  int32_t dy = (i & 2) ? -y : y;
+    //  plot(c_x + dx, c_y + dy);
+    //}
+    plot(c_x + x, c_y + y);
+    plot(c_x - x, c_y + y);
+    plot(c_x + x, c_y - y);
+    plot(c_x - x, c_y - y);
+  };
+
+  // TODO: reduce operations by removing int106 and mul106
   int32_t rxSq = mul106(rx,rx);
   int32_t rySq = mul106(ry,ry);
-  int32_t x = 0, y = int106(ry+(1<<5));
+  int32_t x = 0, y = int106(ry + FP_HALF);
 
   int32_t dx = 0;                     // 2 * rySq * x;
   int32_t dy = mul106(2 * rxSq, ry);  // 2 * rxSq * y;
 
-  // Region 1
+  // Region 1 
   int32_t d1 = (rySq - mul106(rxSq, ry)) + (rxSq >> 2); // initial decision parameter
   while (dx < dy) {
     points(x, y);
@@ -602,8 +842,8 @@ void Segment::drawEllipse(int16_t cx, int16_t cy, uint16_t rx, uint16_t ry, CRGB
   }
 
   // Region 2
-  const int32_t x_plus_half = (x<<6) + (1<<5);
-  const int32_t y_minus_1 = (y - 1)<<6;
+  const int32_t x_plus_half = (x << FP_SHIFT) + FP_HALF;
+  const int32_t y_minus_1 = (y - 1) << FP_SHIFT;
   int32_t d2 = mul106(rySq, mul106(x_plus_half,x_plus_half)) + mul106(rxSq, mul106(y_minus_1,y_minus_1)) - mul106(rxSq, rySq);
   while (y >= 0) {
     points(x, y);
@@ -621,8 +861,8 @@ void Segment::drawEllipse(int16_t cx, int16_t cy, uint16_t rx, uint16_t ry, CRGB
   }
 }
 
-//line function
-void Segment::drawLine(uint16_t x0, uint16_t y0, uint16_t x1, uint16_t y1, CRGBA c, bool soft) const {
+//line function (with starting and ending color - gradient line)
+void /*__attribute__((optimize("O2")))*/ Segment::drawLine(uint16_t x0, uint16_t y0, uint16_t x1, uint16_t y1, const CRGBA &c1, const CRGBA &c2, bool soft) const {
   if (!isActive()) return; // not active
   const int vW = vWidth();   // segment width in logical pixels (can be 0 if segment is inactive)
   const int vH = vHeight();  // segment height in logical pixels (is always >= 1)
@@ -631,16 +871,25 @@ void Segment::drawLine(uint16_t x0, uint16_t y0, uint16_t x1, uint16_t y1, CRGBA
   const int dx = abs(int(x1)-int(x0)); // x distance
   const int dy = abs(int(y1)-int(y0)); // y distance
 
+  // support bufferless segment
+  void (Segment::*setPixelXY)(unsigned, unsigned, const CRGBA&) const = pixels ? &Segment::setPixelColorXYRaw : &Segment::setStripPixelColorXY;
+  CRGBA (Segment::*getPixelXY)(unsigned, unsigned) const              = pixels ? &Segment::getPixelColorXYRaw : &Segment::getPixelColorXY;
+
   // single pixel (line length == 0)
   if (dx+dy == 0) {
-    setPixelColorXYRaw(x0, y0, c);
+    (this->*setPixelXY)(x0, y0, c2);
     return;
   }
+
+  // if c1 and c2 are transparent black consider them undefined and use selected palette instead
+  const CRGBPalette16 &colGrad = (c1 == CRGBA(0,0,0,0) && c2 == c1) ? Segment::getCurrentPalette() : CRGBPalette16(CRGB(c1), CRGB(c2));
+  const int lLen  = sqrt32_bw((dx*dx + dy*dy) * 100); // line length; times10
 
   if (soft) {
     // https://en.wikipedia.org/wiki/Xiaolin_Wu%27s_line_algorithm
     // Xiaolin Wu’s algorithm
     const bool steep = dy > dx;
+    bool rev = false;
     if (steep) {
       // we need to go along longest dimension
       std::swap(x0,y0);
@@ -650,6 +899,7 @@ void Segment::drawLine(uint16_t x0, uint16_t y0, uint16_t x1, uint16_t y1, CRGBA
       // we need to go in increasing fashion
       std::swap(x0,x1);
       std::swap(y0,y1);
+      rev = true;
     }
     int32_t grad = x1==x0 ? 1 << 8 : ((y1-y0)<<8)/(x1-x0); // gradient in 16.8 fixed point
     int32_t intY = (y0<<8); // y intersection in 16.8 fixed point
@@ -657,12 +907,22 @@ void Segment::drawLine(uint16_t x0, uint16_t y0, uint16_t x1, uint16_t y1, CRGBA
       uint8_t keep = (intY & 0xFF); // fractional part of y in 16.8 fixed point
       uint8_t seep = 0xFF - keep;
       int y = intY >> 8;
+      CRGBA c = c1;
+      if (c2.color32 != c1.color32) {
+        const int rX = (x-x0);
+        const int rY = (y-y0);
+        const int l = sqrt32_bw((rX*rX + rY*rY) * 100); // current position on line; times10
+        const int i = l*255/lLen;
+        const int indx = (rev ? i : 255 - i);           // palette index [0-255]
+        const unsigned alpha = lerp8by8(c2.a, c1.a, (fract8)indx);
+        c = ColorFromPaletteWLED(colGrad, indx, 255, LINEARBLEND_NOWRAP).setOpacity(alpha);
+      }
       if (steep) std::swap(x,y);  // temporaryly swap if steep
       // pixel coverage is determined by fractional part of y co-ordinate
-      int x2 = x + steep;
+      int x2 = x +  steep;
       int y2 = y + !steep;
-      if (x  >= 0 && y  >= 0 && x  < vW && y  < vH) blendPixelColorXYRaw(x,  y,  c, seep);
-      if (x2 >= 0 && y2 >= 0 && x2 < vW && y2 < vH) blendPixelColorXYRaw(x2, y2, c, keep);
+      if ((unsigned)x  < (unsigned)vW && (unsigned)y  < (unsigned)vH) (this->*setPixelXY)(x,  y,  (this->*getPixelXY)(x,  y ).nblend(c, seep));
+      if ((unsigned)x2 < (unsigned)vW && (unsigned)y2 < (unsigned)vH) (this->*setPixelXY)(x2, y2, (this->*getPixelXY)(x2, y2).nblend(c, keep));
       intY += grad;
       if (steep) std::swap(x,y);  // restore if steep
     }
@@ -672,7 +932,16 @@ void Segment::drawLine(uint16_t x0, uint16_t y0, uint16_t x1, uint16_t y1, CRGBA
     const int sy = y0<y1 ? 1 : -1;  // y step
     int err = (dx>dy ? dx : -dy)/2; // error direction
     for (;;) {
-      addPixelColorXYRaw(x0, y0, c);
+      CRGBA c = c1;
+      if (c2.color32 != c1.color32) {
+        const int rX = (x1-x0);
+        const int rY = (y1-y0);
+        const int l = sqrt32_bw((rX*rX + rY*rY) * 100);
+        const int i = l*255/lLen;                       // palette index [0-255]
+        const unsigned alpha = lerp8by8(c2.a, c1.a, (fract8)i);
+        c = ColorFromPaletteWLED(colGrad, i, 255, LINEARBLEND_NOWRAP).setOpacity(alpha);
+      }
+      (this->*setPixelXY)(x0, y0, c);
       if (x0==x1 && y0==y1) break;
       int e2 = err;
       if (e2 >-dx) { err -= dy; x0 += sx; }
@@ -689,13 +958,17 @@ void Segment::drawLine(uint16_t x0, uint16_t y0, uint16_t x1, uint16_t y1, CRGBA
 
 // draws a raster font character on canvas
 // only supports: 4x6=24, 5x8=40, 5x12=60, 6x8=48 and 7x9=63 fonts ATM
-void Segment::drawCharacter(unsigned char chr, int16_t x, int16_t y, uint8_t w, uint8_t h, CRGBA color, CRGBA col2, int8_t rotate) const {
+void Segment::drawCharacter(unsigned char chr, int16_t x, int16_t y, uint8_t w, uint8_t h, const CRGBA &c1, const CRGBA &c2, int8_t rotate, uint8_t fade) const {
   if (!isActive()) return; // not active
   if (chr < 32 || chr > 126) return; // only ASCII 32-126 supported
   chr -= 32; // align with font table entries
   const int font = w*h;
 
-  CRGBPalette16 grad = col2 != BLACK ? CRGBPalette16(CRGB(color), CRGB(col2)) : Segment::getCurrentPalette(); // selected palette as gradient
+  // support bufferless segment
+  void (Segment::*setPixelXY)(unsigned, unsigned, const CRGBA&) const = pixels ? &Segment::setPixelColorXYRaw : &Segment::setStripPixelColorXY;
+
+  // if c1 and c2 are transparent black consider them undefined and use selected palette instead
+  const CRGBPalette16 &grad = (c1 == CRGBA(0,0,0,0) && c2 == c1) ? Segment::getCurrentPalette() : CRGBPalette16(CRGB(c1), CRGB(c2));
 
   for (int i = 0; i<h; i++) { // character height
     uint8_t bits = 0;
@@ -718,8 +991,15 @@ void Segment::drawCharacter(unsigned char chr, int16_t x, int16_t y, uint8_t w, 
         default: x0 = x + (w-1) - j; y0 = y + i;         break; // no rotation
       }
       if (x0 < 0 || x0 >= (int)vWidth() || y0 < 0 || y0 >= (int)vHeight()) continue; // drawing off-screen
+      CRGBA c_a = c;
+      // apply fading to sides (available only on segments without white channel)
+      if (fade) {
+        int offset = ((fade+1) * vWidth()) >> 9;
+        if (x0 < offset) c_a.nfadeOut(map(x0, 0, offset, 255, 0));
+        if (x0 > (int)vWidth() - offset) c_a.nfadeOut(map(vWidth() - x0, 0, offset, 255, 0));
+      }
       if (((bits>>(j+(8-w))) & 0x01)) { // bit set
-        setPixelColorXYRaw(x0, y0, c);
+        (this->*setPixelXY)(x0, y0, c_a);
       }
     }
   }
@@ -733,6 +1013,9 @@ void Segment::setWuPixelColor(uint32_t x, uint32_t y, CRGBA c) const {
   if (!isActive()) return; // not active
   const unsigned vW = vWidth();   // segment width in logical pixels (can be 0 if segment is inactive)
   const unsigned vH = vHeight();  // segment height in logical pixels (is always >= 1)
+  // support bufferless segment
+  void (Segment::*setPixelXY)(unsigned, unsigned, const CRGBA&) const = pixels ? &Segment::setPixelColorXYRaw : &Segment::setStripPixelColorXY;
+  CRGBA (Segment::*getPixelXY)(unsigned, unsigned) const              = pixels ? &Segment::getPixelColorXYRaw : &Segment::getPixelColorXY;
   // extract the fractional parts and derive their inverses
   const unsigned xx = x & 0xff, yy = y & 0xff, ix = 255 - xx, iy = 255 - yy;
   x >>= 8; // integer part of x
@@ -747,7 +1030,7 @@ void Segment::setWuPixelColor(uint32_t x, uint32_t y, CRGBA c) const {
   for (int i = 0; i < maxI; i += step) {
     int wu_x = x + (i & 1);        // precalculate x
     int wu_y = y + ((i >> 1) & 1); // precalculate y
-    blendPixelColorXYRaw(wu_x, wu_y, c, wu[i]);
+    (this->*setPixelXY)(wu_x, wu_y, (this->*getPixelXY)(wu_x, wu_y).nblend(c, wu[i]));  // blendPixelColorXY
   }
 }
 

@@ -4,44 +4,45 @@
 	<meta charset="utf-8">
 	<meta content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" name="viewport">
 	<title>LED Settings</title>
-	<script src="common.js" async type="text/javascript"></script>
+	<script src="common.js" type="text/javascript"></script>
 	<script>
 		var maxB=1,maxD=1,maxA=1,maxV=0,maxM=4000,maxPB=2048,maxL=1664,maxCO=5,maxBT=10; //maximum bytes for LED allocation: 4kB for 8266, 32kB for 32
-		var rsvdPins = []; // must be global for pinDropdowns()
-		var customStarts=false,startsDirty=[];
+		var unqPins = []; // must be global for pinDDs()
+		var customStarts = false, startsDirty = [];
+		var ledTypes = [/*{i:22,c:1,t:"D",n:"WS2812"},{i:42,c:6,t:"AA",n:"PWM CCT"},{i:127,c:6,t:"VVVV",n:"Usermod (virtual)",p:[23,24,25]}*/]; // filled from GetV()
+		var um_p = [], rsvd = [], ro_gpio = [], adc_gpio = [];
+		var max_gpio = 50;
 		function off(n)    { gN(n).value = -1;}
 		// these functions correspond to C macros found in const.h
-		function gT(t)     { for (let type of d.ledTypes) if (t == type.i) return type; } // getType from available ledTypes
+		function gT(t)     { for (let type of ledTypes) if (t == type.i) return type; } // getType from available ledTypes
 		function isPWM(t)  { return gT(t).t.charAt(0) === "A"; }    // is PWM type
-		function isAna(t)  { return gT(t).t === "" || isPWM(t); }   // is analog type
+		function isOnOff(t){ return gT(t).t === ""; }               // is On/Off type
+		function isAna(t)  { return isOnOff(t) || isPWM(t); }       // is analog type
 		function isD1P(t)  { return gT(t).t === "D"; }              // is digital 1 pin type
 		function isD2P(t)  { return gT(t).t === "2P"; }             // is digital 2 pin type
 		function isDig(t)  { return isD1P(t) || isD2P(t); }         // is digital type
 		function isNet(t)  { return gT(t).t === "N"; }              // is network type
 		function isVir(t)  { return gT(t).t.charAt(0) === "V" || isNet(t); }  // is virtual type
+		function isHub75(t){ return gT(t).t.charAt(0) === "H"; }    // is HUB75 type
+		function isUser(t) { return gT(t).t.charAt(0) === "U"; }    // is usermod type
 		function hasRGB(t) { return !!(gT(t).c & 0x01); }           // has RGB
 		function hasW(t)   { return !!(gT(t).c & 0x02); }           // has white channel
 		function hasCCT(t) { return !!(gT(t).c & 0x04); }           // is white CCT enabled
 		function is16b(t)  { return !!(gT(t).c & 0x10); }           // is digital 16 bit type
 		function mustR(t)  { return !!(gT(t).c & 0x20); }           // Off refresh is mandatory
 		function numPins(t){ return Math.max(gT(t).t.length, 1); }  // type length determines number of GPIO pins
-		function chrID(x)  { return String.fromCharCode((x<10?48:55)+x); }
+		function numChan(t){ return 3*hasRGB(t) + hasW(t) + hasCCT(t); }
 		function toNum(c)  { let n=c.charCodeAt(0); return (n>=48 && n<=57)?n-48:(n>=65 && n<=90)?n-55:0; } // convert char (0-9A-Z) to number (0-35)
 		function S() {
 			getLoc();
-			loadJS(getURL('/settings/s.js?p=2'), false, ()=>{
-				d.ledTypes = [/*{i:22,c:1,t:"D",n:"WS2812"},{i:42,c:6,t:"AA",n:"PWM CCT"},{i:127,c:6,t:"VVVV",n:"Usermod (virtual)",p:[21,22,23,24,25]}*/]; // filled from GetV()
-				d.um_p = [];
-				d.rsvd = [];
-				d.ro_gpio = [];
-				d.max_gpio = 50;
-			}, ()=>{
+			loadJS(getURL('/settings/s.js?p=2'), false, undefined, ()=>{
+				// post GetV() script
 				checkSi();
 				setABL();
 				d.Sf.addEventListener("submit", trySubmit);
-				if (d.um_p[0]==-1) d.um_p.shift();
-				updateTypeDropdowns(true);
-				pinDropdowns();
+				if (um_p[0]==-1) um_p.shift();
+				updTDDs();
+				UI();
 			});	// If we set async false, file is loaded and executed, then next statement is processed
 			if (loc) d.Sf.action = getURL('/settings/leds');
 		}
@@ -67,7 +68,7 @@
 			if (bquot > 100) {var msg = "Too many LEDs for me to handle!"; if (maxM < 10000) msg += "\n\rConsider using an ESP32."; alert(msg);}
 			if (!d.Sf.ABL.checked || d.Sf.PPL.checked) d.Sf.MA.value = 0; // submit 0 as ABL (PPL will handle it)
 			if (d.Sf.checkValidity()) {
-				d.querySelectorAll(".iST select[name^=LT]").forEach((s)=>{s.disabled=false;}); // just in case
+				qSA(".iST select[name^=LT]").forEach((s)=>{s.disabled=false;}); // just in case
 				d.Sf.submit(); //https://stackoverflow.com/q/37323914
 			}
 		}
@@ -79,23 +80,22 @@
 				// limiter disabled
 				d.Sf.PPL.checked = false;
 			}
-			UI();
 		}
 		// enable per port limiter and calculate current
 		function enPPL(sDI=0) {
-			const abl = d.Sf.ABL.checked;
-			const ppl = abl && d.Sf.PPL.checked;
+			let abl = d.Sf.ABL.checked;
+			let ppl = abl && d.Sf.PPL.checked;
 			let sumMA = 0;
 			d.Sf.MA.readonly = ppl;
 			d.Sf.MA.min = abl && !ppl ? 250 : 0;
 			gId("psuMA").style.display = ppl ? 'none' : 'inline';
 			gId("ppldis").style.display = ppl ? 'inline' : 'none';
 			// set PPL minimum value and clear actual PPL limit if ABL is disabled
-			d.querySelectorAll(".iST input[name^=MA]").forEach((i,x)=>{
-				var n = chrID(x);
+			qSA(".iST input[name^=MA]").forEach((i,x)=>{
+				let n = chrID(x);
 				gId("PSU"+n).style.display = ppl ? "inline" : "none";
-				const t = parseInt(gN("LT"+n).value); // LED type SELECT
-				const c = parseInt(gN("LC"+n).value); //get LED count
+				let t = parseInt(gN("LT"+n).value); // LED type SELECT
+				let c = parseInt(gN("LC"+n).value); // get LED count (for Hub75 updated in UI())
 				i.min = abl && ppl && isDig(t) ? 250 : 0;
 				if (!abl || !isDig(t)) i.value = 0;
 				else if (ppl) sumMA += parseInt(i.value,10);
@@ -105,86 +105,81 @@
 		}
 		// enable and update LED Amps
 		function enLA(o) {
-			const abl = d.Sf.ABL.checked;
-			const n = o.name.substring(2);                 // bus number (0-Z)
-			const t = parseInt(gN("LT"+n).value);          // LED type SELECT
-			gId('LAdis'+n).style.display = o.selectedIndex==5 ? "inline" : "none"; // show/hide custom mA field
-			if (o.value!=="0") gN("LA"+n).value = o.value; // set value from select object
+			let abl = d.Sf.ABL.checked;
+			let n = o.name.substring(2,3);                 // bus number (0-Z)
+			let t = parseInt(gN("LT"+n).value);            // LED type SELECT
+			let mA = parseInt(o.value);
+			gId('LAdis'+n).style.display = mA === 0 ? "inline" : "none"; // show/hide custom mA field
+			if (mA !== 0) gN("LA"+n).value = mA;           // set value from select object
 			gN("LA"+n).min = (!isDig(t) || !abl) ? 0 : 1;  // set minimum value for validation
 		}
 		function setABL() {
 			let en = parseInt(d.Sf.MA.value) > 0;
 			// check if ABL is enabled (max mA entered per output)
-			d.querySelectorAll(".iST input[name^=MA]").forEach((i,n)=>{
+			qSA(".iST input[name^=MA]").forEach((i,n)=>{
 				if (parseInt(i.value) > 0) en = true;
 			});
 			d.Sf.ABL.checked = en;
 			// select appropriate LED current
-			d.querySelectorAll(".iST select[name^=LL]").forEach((sel)=>{
-				sel.value = 0; // set custom
-				var n = sel.name.substring(2); // bus number (0-Z)
-				if (en)
-					switch (parseInt(gN("LA"+n).value)) {
-						case 0: break; // disable ABL
-						case 15: sel.value = 15; break;
-						case 30: sel.value = 30; break;
-						case 35: sel.value = 35; break;
-						case 55: sel.value = 55; break;
-						case 255: sel.value = 255; break;
-					}
-				else sel.value = 0;
+			qSA(".iST select[name^=LL]").forEach((sel,i)=>{
+				let n = chrID(i); // bus number (0-Z)
+				if (en) {
+					sel.value = parseInt(gN("LA"+n).value);
+					if (sel.selecteIndex == -1) sel.value = 0;
+				}
 				enLA(sel); // configure individual limiter
 			});
 			enABL();
 			gId('m1').innerHTML = maxM;
 		}
+		function isRMT(c) { return c < 4 - (isC3()*2) + (is32()*4); } // # of RMTs: C3 = 2, S2 & S3 = 4, 32 = 8
 		//returns mem usage
-		function getMem(t, n, len) {
+		function getMem(t, n, len, d) {
 			if (isAna(t)) return 5;	// analog
-			let dbl = len * (gN("MS").checked ? 4 : 0); // add segment buffer per output if enabled
-			let ch = 3*hasRGB(t) + hasW(t) + hasCCT(t);
-			let mul = 1;
-			if (isDig(t)) {
-				if (is16b(t)) len *= 2; // 16 bit LEDs
-				if (is8266() && gN("G0"+n).value == 3) { //8266 DMA uses 5x the mem
-					mul = 5;
-				}
-				if (!is8266()) { // ESP32, S2, S3, C3
-					let parallelI2S = d.Sf.PR.checked && (is32() || isS2() || isS3()) && !isD2P(t);
-					if (isC3() || (isS3() && !parallelI2S)) {
+			let dbl = len * (gN("MS").checked ? 4 : 0); // add segment buffer per output if enabled (32-bit)
+			let ch  = numChan(t);                       // sum all channels
+			let mul = 1;                                // assume only a single buffer is used
+			if (is16b(t)) len *= 2;                     // 16 bit LEDs
+			if (isD1P(t)) {
+				if (is8266()) {
+					if (gN("G0"+n).value == 3) mul = 4; // 8266 DMA (GPIO3) uses 4x the mem (3 step cadence)
+					// if we would be using Esp8266AsyncUart methods we would need mul=2
+				} else { // ESP32, S2, S3, C3
+					if (isRMT(d)) {
 						mul = 2; // ESP32 RMT uses double buffer
-					} else if ((is32() || isS2() || isS3()) && toNum(n) > (parallelI2S ? 7 : 0)) {
-						mul = 2; // ESP32 RMT uses double buffer
-					} else if ((parallelI2S && toNum(n) < 8) || (toNum(n) == 0 && is32())) { // I2S uses extra DMA buffer
-						dbl += len * ch * 3; // DMA buffer for parallel I2S (TODO: only the bus with largest LED count should be used)
+					} else if (d < maxD) { // I2S uses extra DMA buffer (we will set d >= maxD if we have common DMA buffer (parallel I2S))
+						dbl += len * ch * 3; // DMA buffer for I2S (3 step cadence)
 					}
 				}
-				len += parseInt(gN("SL"+n).value); // skipped LEDs are allocated too
+			} else if (isHub75(t)) {
+				dbl += 2304; // approximate size of driver memory requirements (excluding buffers)
+				//mul = 2;     // double buffer (not used, see bus_manager mxconfig.double_buff)
 			}
 			return len * ch * mul + dbl;
 		}
 
-		function UI(change=false)
+		function UI()
 		{
+			const abl = d.Sf.ABL.checked;
 			let gRGBW = false, memu = 0;
 			let busMA = 0;
-			let sLC = 0, sPC = 0, sDI = 0, maxLC = 0;
+			let sLC = 0, sPC = 0, sDI = 0, maxLC = 0, maxCh = 0;
 
 			let dC = 0; // count of digital buses (for parallel I2S)
 			let sameType = 0;
-			let LTs = d.querySelectorAll(".iST select[name^=LT]");
+			let LTs = qSA(".iST select[name^=LT]");
 			LTs.forEach((s,i)=>{
-				var n = s.name.substring(2,3); // bus number (0-Z)
-				var t = parseInt(s.value);
+				let t = parseInt(s.value);
 				gRGBW |= hasW(t);      // RGBW checkbox
 				if (isD1P(t)) {
 					dC++;              // count digital buses
 					if (sameType == 0) sameType = t;    // first bus type
 					if (sameType != t) sameType = -1;   // different bus type
+					if (maxCh < numChan(t)) maxCh = numChan(t);
 				}
+				gId("abl"+i).style.display = (!abl || !isDig(t)) && t != 31 ? "none" : "inline"; // show/hide individual ABL settings (TM1814 needs mA/LED to set max current)
 			});
 			// enable/disable add/remove buttons for LED busses, color order overrides and "buttons"
-			//let a = gId("mLC").children.length; // number of LED bus divs
 			gId("+").style.display = (LTs.length < 36) ? "inline" : "none"; // now: "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ".length
 			gId("-").style.display = (LTs.length > 1)  ? "inline" : "none";
 			let b = gId("btns").children.length;
@@ -201,16 +196,21 @@
 				d.Sf.CR.checked = false;
 			}
 			// update start indexes, max values, calculate current, etc
-			d.querySelectorAll("#mLC input[name^=LC]").forEach((LC,i)=>{
-				let n = LC.name.substring(2,3);         // bus number (0-Z)
+			qSA("#mLC input[name^=LC]").forEach((LC,i)=>{
+				let n = chrID(i);                       // bus number (0-Z)
 				let t = parseInt(gN("LT"+n).value);     // LED type SELECT
 				LC.max = isAna(t) ? 1 : (isDig(t) ? maxPB : maxL); // set max value
+				// update LED count for Hub75 panels
+				if (isHub75(t)) {
+					let chains = parseInt(gN("G1"+n).value);
+					if (chains > 12 && chains < 16) chains -= 11; // undo chain selection hack
+					LC.value = (parseInt(gN("G0"+n).value) << 8) * chains;
+				}
 				let c = parseInt(LC.value,10);          // get LED count
-				memu += getMem(t, n, c);                // calc memory
-				if (!customStarts || !startsDirty[toNum(n)]) gId("ls"+n).value = sLC; // update start value
-				gId("ls"+n).disabled = !customStarts;   // enable/disable field editing
+				if (!customStarts || !startsDirty[i]) gN("LS"+n).value = sLC; // update start value
+				gN("LS"+n).disabled = !customStarts;   // enable/disable field editing
 				if (c) {
-					let s = parseInt(gId("ls"+n).value);// start value
+					let s = parseInt(gN("LS"+n).value); // start value
 					if (s+c > sLC) sLC = s+c;           // update total count
 					if (!isVir(t)) sPC += c;            // virtual out busses do not count towards physical LEDs
 					if (isDig(t)) {
@@ -225,11 +225,21 @@
 			// enable/disable parallel I2S option
 			if (is32() || isS2() || isS3()) {
 				if (maxLC > 600 || dC < 2 || sameType <= 0) {
-					gN("PR").checked = false;
+					d.Sf.PR.checked = false;
 					gId("prl").classList.add("hide");
 				} else
 					gId("prl").classList.remove("hide");
-			} else gN("PR").checked = false;
+			} else d.Sf.PR.checked = false;
+			// calculate needed memory
+			dC = 0;
+			qSA("#mLC input[name^=LC]").forEach((LC,i)=>{
+				let n = chrID(i);                       // bus number (0-Z)
+				let t = parseInt(gN("LT"+n).value);     // LED type SELECT
+				let c = parseInt(LC.value,10);          // get LED count
+				dC += isD1P(t);                         // determine digital output number (for differentiating RMT or I2S)
+				memu += getMem(t, n, c + parseInt(gN("SL"+n).value), !isRMT(dC) && d.Sf.PR.checked ? maxD : dC);  // calc memory (include skipped LEDs)
+			});
+			if (d.Sf.PR.checked) memu += maxLC * maxCh * 3 * 8;    // 3 step cadence and x8 parallel output
 			// distribute ABL current if not using PPL
 			enPPL(sDI);
 
@@ -238,7 +248,7 @@
 			gId("pc").textContent = (sLC == sPC) ? "":"(" + sPC + " physical)";
 
 			// memory usage and warnings
-			memu += sLC * (4 + (gN("MS").checked ? 0 : 4)); // pixel buffer (4 bytes per pixel) + at least 1 segment buffer
+			memu += sLC * (4 + (gN("MS").checked ? 0 : 4)); // pixel buffer (4 bytes per pixel) + at least 1 segment buffer (per output segment added in getMem())
 			gId('m0').innerHTML = memu;
 			bquot = memu / maxM * 100;
 			gId('dbar').style.background = `linear-gradient(90deg, ${bquot > 60 ? (bquot > 90 ? "red":"orange"):"#ccc"} 0 ${bquot}%, #444 ${bquot}% 100%)`;
@@ -269,7 +279,7 @@
 			return isNaN(v) ? 0 : v;
 		}
 		function addLEDs(n,init=true) {
-			var o = gEBCN("iST"); // d.querySelectorAll(".iST");
+			var o = gEBCN("iST"); // qSA(".iST");
 			var i = o.length;
 			var f = gId("mLC");
 
@@ -280,8 +290,10 @@
 // npm run build has trouble minimizing spaces inside string
 				var cn = `<div class="iST" draggable="true" ondragstart="hDS(event)" id="l${s}" style="cursor:grab;">
 <hr class="sml">
-<span id="n${s}">${++i}</span>: <select name="LT${s}" onchange="updateTypeDropdowns(true,this);UI(true)"></select><br>
+<span id="n${s}">${++i}</span>: <select name="LT${s}" onchange="updTDDs(this);UI()"></select><br>
 <div id="abl${s}">mA/LED: <select name="LL${s}" onchange="enLA(this);UI();">
+<option value="152">38mA/ch (max TM1814)</option>
+<option value="88">22mA/ch (typ TM1814)</option>
 <option value="55" selected>55mA (typ. 5V WS281x)</option>
 <option value="35">35mA (eco WS2812)</option>
 <option value="30">30mA (typ. 12V)</option>
@@ -289,7 +301,7 @@
 <option value="15">15mA (seed/fairy pixels)</option>
 <option value="0">Custom</option>
 </select><br>
-<div id="LAdis${s}" style="display: none;">max. mA/LED: <input name="LA${s}" type="number" min="1" max="255" oninput="UI()"> mA<br></div>
+<div id="LAdis${s}" style="display: none;">max. mA/LED: <input name="LA${s}" type="number" min="1" max="254" oninput="UI()"> mA<br></div>
 <div id="PSU${s}">PSU: <input name="MA${s}" type="number" class="xl" min="250" max="65500" oninput="UI()" value="250"> mA<br></div>
 </div>
 <div id="co${s}" style="display:inline">Color Order:
@@ -313,29 +325,31 @@
 <div id="dig${s}s">Skip <input type="number" name="SL${s}" min="0" max="255" value="0" oninput="UI()"> LEDs</div>
 <div id="dig${s}f"><span id="off${s}"></span>: <input id="rf${s}" type="checkbox" name="RF${s}"></div>
 <div id="dig${s}a">Auto-calculate W channel from RGB:<br><select name="AW${s}"><option value=0>None</option><option value=1>Brighter</option><option value=2>Accurate</option><option value=3>Dual</option><option value=4>Max</option></select>&nbsp;</div>
+<div id="bf${s}">Brightness factor: <input type="number" min="1" max="255" name="BF${s}"> %</div>
 </div>`;
 				f.insertAdjacentHTML("beforeend", cn);
 				// fill led types (credit @netmindz)
 				let sel = f.lastElementChild.querySelector("select[name^=LT]"); // get recently added LED type select
-				for (let type of d.ledTypes) {
+				for (let type of ledTypes) {
+					if (type === undefined) continue; // skip empty array entries
 					let opt = cE("option");
 					opt.value = type.i;
 					opt.text = type.n;
 					if (type.t != undefined && type.t != "") {
 						opt.setAttribute('data-type', type.t);
 					}
-					if (type.p != undefined && Array.isArray(type.p) && type.p.length > 0) {
-						opt.setAttribute('data-pins', type.p.join(','));
+					if (type.p != undefined && Array.isArray(type.p)) {
+						if ([...new Set(type.p)].length > 1) opt.setAttribute('data-pins', type.p.join(','));
 					}
-					sel.appendChild(opt);			
+					sel.appendChild(opt);
 				}
 				enLA(gN("LL"+s)); // update LED mA
 				if (!init) {
 					// we used add button; update available types and select 1st valid
 					sel.selectedIndex = sel.querySelector('option:not([data-type])').index; // select On/Off by default (prevent selecting first type which may be invalid)
-					updateTypeDropdowns(true, sel);
+					updTDDs(sel);
 					sel.selectedIndex = sel.querySelector('option:not(:disabled)').index; // select 1st valid
-					updateTypeDropdowns(true, sel); // do it again as type may have changed
+					updTDDs(sel); // do it again as type may have changed
 				}
 			}
 			if (n==-1) {
@@ -391,7 +405,7 @@ Swap: <select id="xw${s}" name="XW${s}">
 			let b = gId("btns");
 			let i = b.children.length
 			let s = chrID(i);
-			let c = `<div id="btn${i}">#${i} GPIO: <input type="number" name="BT${s}" onchange="UI()" min="-1" max="${d.max_gpio}" class="xs" value="${p}">`;
+			let c = `<div id="btn${i}">#${i} GPIO: <input type="number" name="BT${s}" onchange="UI()" min="-1" max="${max_gpio}" class="xs" value="${p}">`;
 			c += `&nbsp;<select name="BE${s}">`
 			c += `<option value="0">Disabled</option>`;
 			c += `<option value="2">Pushbutton</option>`;
@@ -439,7 +453,7 @@ Swap: <select id="xw${s}" name="XW${s}">
 		}
 
 		function recalcIds() {
-			d.querySelectorAll("#mLC .iST").forEach((e,i)=>{
+			qSA("#mLC .iST").forEach((e,i)=>{
 				let sOld = e.id.substring(1);
 				let sNew = chrID(i);
 				// update all element IDs and names
@@ -450,8 +464,8 @@ Swap: <select id="xw${s}" name="XW${s}">
 					let el = e.querySelector("[name^="+n+"]");
 					if (el) el.name = n + sNew;
 				});
-				// IDs: l,n,abl,LAdis,PSU,co,ls,dig?w,dig?l,psd,dig?c,p0d,p1d,p2d,p3d,p4d,net?h,dig?r,dig?s,dig?f,dig?a
-				["l","n","abl","LAdis","PSU","co","ls","dig?w","dig?l","psd","dig?c","p0d","p1d","p2d","p3d","p4d","net?h","dig?r","dig?s","dig?f","dig?a"].forEach((n)=>{
+				// IDs: l,n,abl,LAdis,PSU,co,dig?w,dig?l,dig?c,p0d,p1d,p2d,p3d,p4d,net?h,dig?r,dig?s,dig?f,dig?a
+				["l","n","ls","rf","bf","off","rev","abl","LAdis","PSU","co","dig?w","dig?l","dig?c","p0d","p1d","p2d","p3d","p4d","net?h","dig?r","dig?s","dig?f","dig?a"].forEach((n)=>{
 					if (n.indexOf("?") < 0) n += "?";
 					let el = e.querySelector("#"+n.replace("?", sOld));
 					if (el) el.id = n.replace("?", sNew);
@@ -462,17 +476,16 @@ Swap: <select id="xw${s}" name="XW${s}">
 		function tglSi(cs) {
 			customStarts = cs;
 			if (!customStarts) startsDirty = []; //set all starts to clean
-			UI();
 		}
 		function checkSi() { //on load, checks whether there are custom start fields
 			var cs = false;
 			for (var i=1; i < gEBCN("iST").length; i++) {
 				var s = chrID(i);
 				var p = chrID(i-1); // cover edge case 'A' previous char being '9'
-				var v = parseInt(gId("ls"+p).value) + parseInt(gN("LC"+p).value);
-				if (v != parseInt(gId("ls"+s).value)) {cs = true; startsDirty[i] = true;}
+				var v = parseInt(gN("LS"+p).value) + parseInt(gN("LC"+p).value);
+				if (v != parseInt(gN("LS"+s).value)) {cs = true; startsDirty[i] = true;}
 			}
-			if (gId("ls0") && parseInt(gId("ls0").value) != 0) {cs = true; startsDirty[0] = true;}
+			if (gN("LS0") && parseInt(gN("LS0").value) != 0) {cs = true; startsDirty[0] = true;}
 			gId("si").checked = cs;
 			tglSi(cs);
 		}
@@ -503,7 +516,7 @@ Swap: <select id="xw${s}" name="XW${s}">
 				if (c.hw) {
 					if (c.hw.led) {
 						// remove all existing outputs
-						for (const i=0; i<36; i++) addLEDs(-1); // was i<maxb+maxV when number of virtual buses was limited (now :"0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ")
+						for (let i=0; i<36; i++) addLEDs(-1); // was i<maxb+maxV when number of virtual buses was limited (now :"0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ")
 						let l = c.hw.led;
 						l.ins.forEach((v,i,a)=>{
 							addLEDs(1);
@@ -549,6 +562,7 @@ Swap: <select id="xw${s}" name="XW${s}">
 						gN("RL").value   = rl.pin;
 						gN("RM").checked = rl.rev;
 						gN("RO").checked = rl.odrain;
+						gN("RD").value   = rl.delay | 0;
 					}
 					let li = c.light;
 					if (li) {
@@ -558,41 +572,32 @@ Swap: <select id="xw${s}" name="XW${s}">
 				}
 			}
 		}
-		function pinDropdowns() {
+		function pinDDs() { // pinDropdowns
 			// construct array of GPIO fields
 			let fields = ["IR","RL"]; // IR & relay
-			d.querySelectorAll('#btns input[type="number"]').forEach((e)=>{fields.push(e.name);}); // buttons
-			d.querySelectorAll('.iST input[name^=G]:not(:is([data-type^=N],[data-type^=V])):required').forEach((e)=>{fields.push(e.name);}); // LED GPIO pins
+			//qSA('input[type="number"]:is([name="IR"],[name="RL"])').forEach((e)=>{fields.push(e.name);}); // IR & relay
+			qSA('#btns input[type="number"]').forEach((e)=>{fields.push(e.name);}); // buttons
+			qSA('.iST input[name^=G]:not(:is([data-type^=N],[data-type^=V],[data-type^=H])):required').forEach((e)=>{fields.push(e.name);}); // LED GPIO pins
 			// iterate through all form's pin fields and replace with dropdowns
-			for (let i of d.Sf.elements) {
-				if (i.type === "number" && fields.includes(i.name)) { //select all pin select elements
-					let v = parseInt(i.value);
-					let sel = addDropdown(i);
-					for (var j = -1; j < d.max_gpio; j++) {
-						if (d.rsvd.includes(j)) continue; // skip reserved pins
-						let foundPin = d.um_p.indexOf(j);
-						let txt = (j === -1) ? "unused" : `${j}`;
-						if (foundPin >= 0 && j !== v) txt += ` used`; // already reserved pin
-						if (d.ro_gpio.includes(j)) txt += " (R/O)";
-						let opt = addOption(sel, txt, j);
-						if (j === v) opt.selected = true; // this is "our" pin
-						else if (d.um_p.includes(j)) opt.disabled = true; // someone else's pin
-					}
+			fields.forEach((n,x)=>{
+				let i = d.Sf[n];
+				if (i.type !== "number") return; // skip non-number fields
+				let v = parseInt(i.value);
+				let sel = addDD(i);
+				for (var j = -1; j < max_gpio; j++) {
+					if (rsvd.includes(j)) continue; // skip reserved pins
+					let foundPin = um_p.includes(j);
+					let txt = (j === -1) ? "unused" : `${j}`;
+					if (foundPin && j !== v) txt += ` used`; // already reserved pin
+					if (ro_gpio.includes(j)) txt += " (R/O)";
+					let opt = addO(sel, txt, j);
+					if (j === v) opt.selected = true; // this is "our" pin
+					else if (foundPin) opt.disabled = true; // someone else's pin
 				}
-			}
+			});
 			// update select options to reflect current usage and bus unchangeable pins
-			d.querySelectorAll("select.pin").forEach((e)=>{
+			qSA("select.pin").forEach((e)=>{
 				pinUpd(e); // update current select across all selects
-				// now disable options that are reserved/unchangeable by other buses
-				e.querySelectorAll("option").forEach((i)=>{
-					if (rsvdPins.includes(parseInt(i.value))) {
-						i.disabled = true;
-						i.text = i.value + " reserved";
-					} else if (i.text.endsWith(" reserved")) {
-						i.disabled = false;
-						i.text = i.value;
-					}
-				});
 			});
 		}
 		function pinUpd(e) {
@@ -601,7 +606,7 @@ Swap: <select id="xw${s}" name="XW${s}">
 			e.dataset.val = e.value;            // update to new selected value
 			let txt = e.name;                   // select name for labeling options
 			// now update all other selects to reflect the change/value from current select
-			d.querySelectorAll("select.pin").forEach((sel)=>{
+			qSA("select.pin").forEach((sel)=>{
 				if (sel == e) return; // skip the changed select
 				sel.querySelectorAll("option").forEach((i)=>{
 					// skip options that are not relevant (not our old or new value)
@@ -616,14 +621,27 @@ Swap: <select id="xw${s}" name="XW${s}">
 					}
 					if (i.value==e.value) {
 						i.disabled = true;
-						i.text += ` ${txt.charAt(0)=="G"?'LED':txt}`;
+						i.text += ` ${txt.charAt(0)=="G"?'LED'+txt.charAt(2):txt}`;
 					}
-					if (d.ro_gpio.includes(parseInt(i.value))) i.text += " (R/O)";
+					if (ro_gpio.includes(parseInt(i.value))) i.text += " (R/O)";
 				});
+			});
+			// now disable pin options that are reserved/unchangeable by other buses
+			if (e.classList.contains("pin")) e.querySelectorAll("option").forEach((i)=>{
+				if (unqPins.includes(parseInt(i.value))) {
+					i.disabled = true;
+					i.text = i.value + " reserved";
+				} else if (is8266() && e.name.indexOf("G0") == 0 && !["-1","1","2","3"].includes(i.value)) {
+					// on ESP8266, only GPIO 1,2,3 are usable for data pin
+					i.disabled = i.text.length > 2 || e.dataset.type == "D";
+				} else if (i.text.endsWith(" reserved")) {
+					i.disabled = false;
+					i.text = i.value;
+				}
 			});
 		}
 		// https://stackoverflow.com/questions/39729741/javascript-change-input-text-to-select-option
-		function addDropdown(inp) {
+		function addDD(inp) {
 			let sel = cE('select');
 			sel.classList.add("pin");
 			sel.classList.add("s");
@@ -644,7 +662,7 @@ Swap: <select id="xw${s}" name="XW${s}">
 			}
 			return null;
 		}
-		function addOption(sel,txt,val) {
+		function addO(sel,txt,val) {
 			if (sel===null) return; // select object missing
 			let opt = cE("option");
 			opt.value = val;
@@ -657,16 +675,16 @@ Swap: <select id="xw${s}" name="XW${s}">
 			return opt;
 		}
 		// dynamically enforce bus type availability based on current usage
-		function updateTypeDropdowns(change=false, sel=undefined) { // change=true if called after a type change
+		function updTDDs(sel=undefined) { //updateTypeDropdowns
 			const abl = d.Sf.ABL.checked;
-			let LTs = d.querySelectorAll(".iST select[name^=LT]");
+			let LTs = qSA(".iST select[name^=LT]");
 			let digitalB = 0, analogB = 0, twopinB = 0, virtB = 0;
-			let uniqueTypes = []
-			rsvdPins = [];
+			let uniqueTypes = [];
+			unqPins = [];
 			// function to set pin labels and show/hide secondary pins
 			let setPinConfig = (n,t) => {
 				let p0d = "GPIO:";
-				let p1d = "", p2d = "", p3d = "";
+				let p1d = "", p2d = "", p3d = "", p4d = "";
 				let off = "Off Refresh";
 				let rev = "Reversed";
 				const type = gT(t).t.charAt(0);
@@ -690,38 +708,146 @@ Swap: <select id="xw${s}" name="XW${s}">
 					case 'V': // virtual/non-GPIO based
 						p0d = "Config:";
 						break;
+					case 'H': // Hub75
+						p0d = "Panel:";
+						p1d = " x ";
+						p2d = " Shift reg.:"
+						p3d = " Chain:"
+						rev = "Phase";
+						off = "1/4 scan"
+						break;
 				}
 				gId("p0d"+n).innerText = p0d + " ";
 				gId("p1d"+n).innerText = p1d;
 				gId("p2d"+n).innerText = p2d;
 				gId("p3d"+n).innerText = p3d;
+				gId("p4d"+n).innerText = p4d;
 				gId("off"+n).innerText = off;
 				gId("rev"+n).innerText = rev;
 				// secondary pins show/hide (type string length is equivalent to number of pins used; except for network and on/off)
-				let pins = Math.max(gT(t).t.length,1) + 3*isNet(t); // fixes network pins to 4
+				let pins = isUser(t) ? 5 : (isNet(t) || isHub75(t) ? 4 : Math.max(gT(t).t.length,1)); // fixes network "pins" or Hub75 to 4
 				// add output type data-type to pin selects
 				for (let p=0; p<5; p++) {
 					var LK = gN("G"+p+n);
 					if (!LK) continue; // something is wrong
-					if (type.length > 0 && "NV".includes(type)) {
+					if (type.length > 0 && "HNV".includes(type)) {
 						// replace pin select with input
 						if (LK.tagName === "SELECT" && LK.classList.contains("pin")) {
 							let inp = cE('input');
 							inp.type = "number";
 							inp.classList.add("s");
 							inp.name = "G"+p+n;
+							inp.value = LK.value;
 							LK.parentElement.replaceChild(inp, LK);
 							LK = inp;
 						}
-						LK.min = 0;
-						LK.max = 255;
-						LK.step = 1;
 					}
-					LK.setAttribute("data-type", type); // set data-type for pin selects
+					// if switching from Hub75, replace pin 4 select with input (remove hack)
+					if (type !== 'H' && p<5 && LK.tagName === "SELECT" && !LK.classList.contains("pin")) {
+						// replace select with input
+						let inp = cE('input');
+						inp.type = "number";
+						inp.classList.add("s");
+						inp.name = "G"+p+n;
+						inp.value = LK.value;
+						LK.parentElement.replaceChild(inp, LK);
+						LK = inp;
+					}
+					switch (type) {
+						case 'H': // Hub75
+							if (p == 3 && LK.tagName === "INPUT") {
+								// pin 4 is chain orientation
+								// this is a hack to allow dropdown selection for Hub75 chain orientation
+								LK = addDD(LK);
+								LK.classList.remove("pin");     // not a pin select
+								LK.classList.add("chain");
+								LK.removeAttribute("onchange"); // not a pin select
+								addO(LK, "Default", 255);
+								addO(LK, "None", 0);
+								addO(LK, "TLD", 1);
+								addO(LK, "TRD", 2);
+								addO(LK, "BLU", 3);
+								addO(LK, "BRU", 4);
+								addO(LK, "TLD-ZZ", 5);
+								addO(LK, "TRD-ZZ", 6);
+								addO(LK, "BLU-ZZ", 7);
+								addO(LK, "BRU-ZZ", 8);
+							}
+							if (p == 2 && LK.tagName === "INPUT") {
+								// pin 3 is shift register type for Hub75
+								// this is a hack to allow dropdown selection for Hub75 shift register type (stored in pin 4)
+								LK = addDD(LK);
+								LK.classList.remove("pin");     // not a pin select
+								LK.classList.add("shift");
+								LK.removeAttribute("onchange"); // not a pin select
+								addO(LK, "None", 0);
+								addO(LK, "FM6124", 1);
+								addO(LK, "FM6126A", 2);
+								addO(LK, "ICN2038S", 3);
+								addO(LK, "MBI5124", 4);
+								addO(LK, "SM5266P", 5);
+								addO(LK, "DP3246/SM5368", 6);
+							}
+							if (p == 1 && LK.tagName === "INPUT") {
+								// pin 1 is multiple panel chain
+								// this is a hack to allow chains dropdown selection
+								LK = addDD(LK);            // pin 3 is number of panels/chain type for Hub75
+								LK.classList.remove("pin");// not a pin select
+								LK.classList.add("panel");
+								addO(LK, "1", 1);
+								addO(LK, "2h", 2);
+								addO(LK, "2v", 13);       // vertical (11 + 2)
+								if (!isS2()) {
+									addO(LK, "3h", 3);
+									addO(LK, "3v", 14);   // vertical (11 + 3)
+									addO(LK, "4h", 4);
+									addO(LK, "4v", 15);   // vertical (11 + 4)
+									addO(LK, "2x2", 5);
+									if (isS3()) {
+										addO(LK, "2h x 3v", 10);
+										addO(LK, "2h x 4v", 11);
+										addO(LK, "3h x 2v", 6);
+										addO(LK, "4h x 2v", 8);
+										addO(LK, "3h x 3v", 9);
+										addO(LK, "4h x 3v", 12);
+										addO(LK, "4h x 4v", 16);
+									}
+								}
+							}
+							if (p == 0 && LK.tagName === "INPUT") {
+								// pin 0 is panel size
+								// this is a hack to allow dropdown selection
+								LK = addDD(LK);
+								LK.classList.remove("pin");     // not a pin select
+								LK.classList.add("dimension");
+								//addO(LK, "16x16", 1);
+								addO(LK, "32x16", 2);
+								addO(LK, "32x32", 4);
+								addO(LK, "64x32", 8);
+								addO(LK, "80x40", 12);
+								addO(LK, "64x64", 16);
+								addO(LK, "96x48", 18);
+								addO(LK, "128x64", 32);
+								addO(LK, "160x80", 50);
+								addO(LK, "128x128", 64);
+							}
+							if (p<2) LK.onchange = ()=>{UI();};
+							break;
+						case 'V': // virtual
+						case 'N': // network
+							LK.min = 0;
+							LK.max = 255;
+							LK.step = 1;
+							break;
+						default:
+							break;
+					}
 					const used = LK.required = (p < pins);
+					if (!LK.validity.valid) LK.value = "D2A".includes(type) ? -1 : LK.min;
+					pinUpd(LK);
+					LK.setAttribute("data-type", type); // set data-type for pin selects
 					if (p==0) continue; // 1st input is always required and shown
 					LK.style.display = used ? "inline" : "none";
-					if (!used) LK.value="";
 				}
 			}
 			// count currently used buses (including last added bus)
@@ -732,68 +858,104 @@ Swap: <select id="xw${s}" name="XW${s}">
 				if (isD2P(t)) twopinB++;
 				if (isVir(t)) virtB++;
 				// types with unchangeable pins are unique (there can only be one bus of that type)
-				let d = s[s.selectedIndex].dataset;
-				if (d.pins) uniqueTypes.push(d.type)
+				let ds = s[s.selectedIndex].dataset;
+				if (ds.pins) {
+					// if reserved pins are defined this is a unique type
+					uniqueTypes.push(ds.type)
+					// record all unchangeable GPIOs (may produce duplicates)
+					let pins = ds.pins.split(',').map(x=>parseInt(x));
+					unqPins = unqPins.concat(pins);
+				}
 			});
+			unqPins = [...new Set(unqPins)]; // make unique
 			// now enable/disable type options according to limits in dropdowns
 			if (sel) {
-				LTs = [sel]; // only update the changed one
-				if ("DP".indexOf(gT(sel.value).t.charAt(0)) >= 0) gN("LL"+sel.name.substring(2,3)).selectedIndex = 0; // reset LED mA to default for digital
-				enLA(gN("LL"+sel.name.substring(2,3))); // update LED mA
+				let n = sel.name.substring(2,3);
+				if (isDig(sel.value)) {
+					let defOpt = 0;
+					Array.from(gN("LL"+n).options).forEach((e,i)=>{if (e.attributes["selected"]) defOpt = i;});
+					gN("LL"+n).selectedIndex = defOpt; // reset LED mA to default for digital
+				}
+				enLA(gN("LL"+n)); // update LED mA
+				gN("LC"+n).value = 1; // reset LED count on change
+				//if (isS3() && ((sel.dataset.old && isHub75(parseInt(sel.dataset.old))) || isHub75(parseInt(sel.value))))
+				//	alert("HUB75 changes will perform a reboot!");
+				sel.dataset.old = sel.value;
 			}
-			LTs.forEach((s,i) => {
-				const t = parseInt(s.value);
-				const disable = (q) => s.querySelectorAll(q).forEach(o => o.disabled = true);
-				const enable  = (q) => s.querySelectorAll(q).forEach(o => o.disabled = false);
+			(sel?[sel]:LTs).forEach((s,i) => {
+				let t = parseInt(s.value); // type
+				let n = s.name.substring(2,3); // bus number (0-Z) (must no use chrID(i), see if above)
+				let disable = (q) => s.querySelectorAll(q).forEach(o => o.disabled = true);
+				let enable  = (q) => s.querySelectorAll(q).forEach(o => o.disabled = false);
 				enable('option'); // reset all first
 				// max digital count
-				let maxDB = maxD - ((is32() || isS2() || isS3()) ? (!d.Sf["PR"].checked) * 8 - (!isS3()) : 0);
+				let maxDB = maxD - ((is32() || isS2() || isS3()) ? (!d.Sf.PR.checked) * 8 - (!isS3()) : 0); // subtract parallel I2S if not selected
 				// disallow adding more of a type that has reached its limit
 				if (digitalB >= maxDB && !isD1P(t)) disable('option[data-type="D"]');
 				if (twopinB  >= 2     && !isD2P(t)) disable('option[data-type="2P"]');
-				for (const ut of uniqueTypes) {
+				for (let ut of uniqueTypes) {
 					if (ut === s[s.selectedIndex].dataset.type) continue; // skip own type
 					disable(`option[data-type="${ut}"]`); // disable already used unique type
 				}
+				disable('option[value="71"][data-type^="H"]:not([data-pins])');	            // disable custom Hub75 if pins are not defined
 				// determine available analog pins
 				disable(`option[data-type^="${'A'.repeat(maxA - analogB + (isPWM(t) ? numPins(t) : 0) + 1)}"]`);
 				// update UI elements
-				let n = s.name.substring(2,3);                                              // bus number (0-Z)
 				setPinConfig(n,t);
-				gId("abl"+n).style.display = (!abl || !isDig(t)) ? "none" : "inline";       // show/hide individual ABL settings
-				if (change) {                                                               // did we change LED type?
+				//gId("abl"+n).style.display = (!abl || !isDig(t)) ? "none" : "inline";       // show/hide individual ABL settings (done i UI())
+				if (sel) {                                                               	// did we change LED type?
 					gId("rf"+n).checked = (gId("rf"+n).checked || t == 31);                 // LEDs require data in off state (mandatory for TM1814)
 					if (isAna(t)) gN("LC"+n).value = 1;                                     // for sanity change analog count just to 1 LED
 					gN("LA"+n).min = (!isDig(t) || !abl) ? 0 : 1;                           // set minimum value for LED mA
 					gN("MA"+n).min = (!isDig(t) || !abl) ? 0 : 250;                         // set minimum value for PSU mA
 				}
-				gId("rf"+n).onclick = mustR(t) ? (()=>{return false}) : (()=>{});           // prevent change change of "Refresh" checkmark when mandatory
+				gId("rf"+n).onclick = mustR(t) ? (()=>{return false}) : (()=>{});           // prevent change of "Refresh" checkmark when mandatory
 				gId("co"+n).style.display = (isVir(t) || isAna(t)) ? "none":"inline";       // hide color order for PWM
 				gId("dig"+n+"w").style.display = (isDig(t) && hasW(t)) ? "inline":"none";   // show swap channels dropdown
-				gId("dig"+n+"w").querySelector("[data-opt=CCT]").disabled = !hasCCT(t);     // disable WW/CW swapping	
+				gId("dig"+n+"w").querySelector("[data-opt=CCT]").disabled = !hasCCT(t);     // disable WW/CW swapping
 				if (!(isDig(t) && hasW(t))) gN("WO"+n).value = 0;                           // reset swapping
-				gId("dig"+n+"c").style.display = (isAna(t)) ? "none":"inline";              // hide count for analog
+				gId("dig"+n+"c").style.display = (isAna(t) || isHub75(t)) ? "none":"inline";              // hide count for analog and Hub75 (calculated automatically)
 				gId("dig"+n+"r").style.display = (isVir(t)) ? "none":"block";               // hide reversed for virtual
-				gId("dig"+n+"s").style.display = (isVir(t) || isAna(t)) ? "none":"block";   // hide skip 1st for virtual & analog
-				gId("dig"+n+"f").style.display = (isDig(t) || (isPWM(t) && maxL>2048)) ? "block":"none"; // hide refresh (PWM hijacks reffresh for dithering on ESP32)
+				gId("dig"+n+"s").style.display = (isVir(t) || isAna(t) || isHub75(t)) ? "none":"block";   // hide skip 1st for virtual & analog
+				gId("dig"+n+"f").style.display = (isDig(t) || (isPWM(t) && !is8266(t)) || isHub75(t)) ? "block":"none";  // hide refresh (PWM hijacks reffresh for dithering on ESP32)
 				gId("dig"+n+"a").style.display = (hasW(t)) ? "block":"none";                // auto calculate white
-				gId("dig"+n+"l").style.display = (isD2P(t) || isPWM(t)) ? "inline":"none";  // bus clock speed / PWM speed (relative) (not On/Off)
+				gId("dig"+n+"l").style.display = (isD2P(t) || isPWM(t) || isHub75(t)) ? "inline":"none";  // bus clock speed / PWM speed (relative) (not On/Off)
 				gId("net"+n+"h").style.display = isNet(t) && !is8266() ? "block" : "none";  // show host field for network types except on ESP8266
+				gId("bf"+n).style.display = isOnOff(t) ? "none" : "block";                  // brightness multiplier has no effect on On/Off bus
 				if (!isNet(t) || is8266()) gN("HS"+n).value = "";                           // cleart host field if not network type or ESP8266
-				// record all unchangeable GPIOs (may produce duplicates)
-				const pins = s[s.selectedIndex].dataset.pins;
-				if (pins) {
-					let pns = pins.split(',').map(x=>parseInt(x));
-					rsvdPins = rsvdPins.concat(pns);
+			});
+			// rebuild GPIO dropdowns
+			pinDDs();
+			// check if any of unique's pins are already used and disable option
+			let usedPins = [];
+			qSA("select.pin").forEach((s,i)=>{
+				if (parseInt(s.value) > -1) usedPins.push(parseInt(s.value));
+			});
+			usedPins = usedPins.concat(rsvd);
+			usedPins = [... new Set(usedPins)];
+			LTs.forEach((s,i)=>{
+				if (sel && sel == s) return;
+				let t = parseInt(s.value); // type
+				let n = s.name.substring(2,3); // bus number (0-Z) (must no use chrID(i), see if above)
+				let myPins = [];
+				// retrieve (ignore) one's own pins (replace select with input if dropdowns are not used)
+				if (!(isHub75(t) || isVir(t))) {
+					qSA(`.iST #pins${n} select[name^=G]`).forEach((r,k)=>{
+						if (parseInt(r.value) > -1) myPins.push(parseInt(r.value));
+					});
+				}
+				// disable select options (output types) with conflicting (unmodifiable) pins
+				for (let o of s.options) {
+					if (o.dataset.pins) {
+						let pins = o.dataset.pins.split(',').map(x=>parseInt(x));
+						if (pins.some(p=>usedPins.includes(p)) && !pins.some(p=>myPins.includes(p))) o.disabled = true;
+					}
 				}
 			});
-			rsvdPins = [...new Set(rsvdPins)]; // make unique
-			// rebuild GPIO dropdowns
-			pinDropdowns();
 			// prevent dragging input fileds but instead allow selecting content
 			// the following does not work in Firefox, see
 			// https://stackoverflow.com/questions/44855232/allow-select-text-on-a-html-5-draggable-child-element
-			d.querySelectorAll(".iST input[type=number]").forEach((e,i)=>{e.draggable=true;e.setAttribute("ondragstart","pDS(event);");})
+			qSA(".iST input[type=number]").forEach((e,i)=>{e.draggable=true;e.setAttribute("ondragstart","pDS(event);");})
 		}
 	</script>
 	<style>@import url("style.css");</style>
@@ -810,14 +972,14 @@ Swap: <select id="xw${s}" name="XW${s}">
 		<b><span id="psu">?</span></b><br>
 		<span id="psu2"><br></span>
 		<br>
-		Enable automatic brightness limiter: <input type="checkbox" name="ABL" onchange="enABL()"><br>
+		Enable automatic brightness limiter: <input type="checkbox" name="ABL" onchange="enABL();UI()"><br>
 		<div id="abl">
 			<i>Automatically limits brightness to stay close to the limit.<br>
 				Keep at &lt;1A if powering LEDs directly from the ESP 5V pin!<br>
 				If using multiple outputs it is recommended to use per-output limiter.<br>
 				Analog (PWM) and virtual LEDs cannot use automatic brightness limiter.<br></i>
 			<div id="psuMA">Maximum PSU Current: <input name="MA" type="number" class="xl" min="250" max="65500" oninput="UI()" required> mA<br></div>
-			Use per-output limiter: <input type="checkbox" name="PPL" onchange="updateTypeDropdowns();UI()"><br>
+			Use per-output limiter: <input type="checkbox" name="PPL" onchange="updTDDs();UI()"><br>
 			<div id="ppldis" style="display:none;">
 				<i>Make sure you enter correct value for each LED output.<br>
 				If using multiple outputs with only one PSU, distribute its power proportionally amongst outputs.</i><br>
@@ -843,7 +1005,7 @@ Swap: <select id="xw${s}" name="XW${s}">
 		<hr class="sml">
 		<div id="prl" class="hide">Use parallel I2S: <input type="checkbox" name="PR"><br></div>
 		Make a segment for each output: <input type="checkbox" name="MS" onchange="UI()"><br>
-		Custom bus start indices: <input type="checkbox" onchange="tglSi(this.checked)" id="si"><br>
+		Custom bus start indices: <input type="checkbox" onchange="tglSi(this.checked);UI()" id="si"><br>
 		<hr class="sml">
 		<div id="com">
 			Color Order Override:
@@ -857,7 +1019,7 @@ Swap: <select id="xw${s}" name="XW${s}">
 			Buttons:
 			<div id="btns"></div>
 			<hr class="sml">
-			<button type="button" id="btn+" onclick="addBtn(-1,1);pinDropdowns();UI()">+</button>
+			<button type="button" id="btn+" onclick="addBtn(-1,1);pinDDs();UI()">+</button>
 			<button type="button" id="btn-" onclick="remBtn();UI()">-</button>
 		</div>
 		Disable internal pull-up/down: <input type="checkbox" name="IP"><br>
@@ -876,10 +1038,11 @@ Swap: <select id="xw${s}" name="XW${s}">
 		</select><span style="cursor: pointer;" onclick="off('IR')">&nbsp;&#x2715;</span><br>
 		Apply IR change to main segment only: <input type="checkbox" name="MSO"><br>
 		<div id="json" style="display:none;">JSON file: <input type="file" name="data" accept=".json"><button type="button" class="sml" onclick="uploadFile(d.Sf.data,'/ir.json')">Upload</button><br></div>
-		<a href="https://kno.wled.ge/interfaces/infrared/" target="_blank">IR info</a><br>
+		<a href="#" onclick="H('/interfaces/infrared/')">IR info</a><br>
 		<hr class="sml">
 		Relay GPIO: <input type="number" min="-1" max="48" name="RL" onchange="UI()" class="xs"><span style="cursor: pointer;" onclick="off('RL')">&nbsp;&#x2715;</span><br>
 		Invert <input type="checkbox" name="RM"> Open drain <input type="checkbox" name="RO"><br>
+		On delay: <input type="number" min="0" max="2500" step="10" name="RD" class="m"> ms
 		<hr class="sml">
 		<h3>Defaults</h3>
 		Turn LEDs on after power up/reset: <input type="checkbox" name="BO"><br>
@@ -888,7 +1051,7 @@ Swap: <select id="xw${s}" name="XW${s}">
 		Use Gamma correction for color: <input type="checkbox" name="GC"> (recommended)<br>
 		Use Gamma correction for brightness: <input type="checkbox" name="GB"> (not recommended)<br>
 		Use Gamma value: <input name="GV" type="number" class="m" min="1" max="3" step="0.1" required><br><br>
-		Brightness factor: <input name="BF" type="number" class="m" min="1" max="255" required> %
+		Global brightness factor: <input name="BF" type="number" class="m" min="1" max="255" required> %
 		<h3>Transitions</h3>
 		Default transition time: <input name="TD" type="number" class="xl" min="0" max="65500"> ms<br>
 		<i>Random Cycle</i> Palette Time: <input name="TP" type="number" class="m" min="1" max="255"> s<br>
@@ -905,21 +1068,10 @@ Swap: <select id="xw${s}" name="XW${s}">
 		<h3>White management</h3>
 		White Balance correction: <input type="checkbox" name="CCT"><br>
 		<div id="wc">
-			<!--
-			Global override for Auto-calculate white:<br>
-			<select name="AW">
-				<option value=255>Disabled</option>
-				<option value=0>None</option>
-				<option value=1>Brighter</option>
-				<option value=2>Accurate</option>
-				<option value=3>Dual</option>
-				<option value=4>Max</option>
-			</select>
-			<br>
-			-->
 			Calculate CCT from RGB: <input type="checkbox" name="CR"><br>
 			CCT IC used (Athom 15W): <input type="checkbox" name="IC"><br>
-			CCT additive blending: <input type="number" class="s" min="0" max="100" name="CB" onchange="UI()" required> %<br>
+			CCT blending (±100%): <input type="number" class="s" min="-100" max="100" step="1" name="CB" onchange="UI()" required> %<br>
+			<small>Positive: additive blend, Negative: exclusive blend<br></small>
 			<i class="warn">WARNING: When using H-bridge for reverse polarity (2-wire) CCT LED strip<br><b>make sure this value is 0</b>.<br>(ESP32 variants only, ESP8266 does not support H-bridges)</i>
 		</div>
 		<h3>Advanced</h3>

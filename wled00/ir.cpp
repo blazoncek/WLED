@@ -7,14 +7,14 @@
  * Infrared sensor support for several generic RGB remotes and custom JSON remote
  */
 
-IRrecv* irrecv;
-decode_results results;
-unsigned long irCheckedTime = 0;
-uint32_t lastValidCode = 0;
-byte lastRepeatableAction = ACTION_NONE;
-uint8_t lastRepeatableValue = 0;
-uint16_t irTimesRepeated = 0;
-uint8_t lastIR6ColourIdx = 0;
+static IRrecv* irrecv;
+static decode_results results;
+static unsigned long irCheckedTime = 0;
+static uint32_t lastValidCode = 0;
+static byte lastRepeatableAction = ACTION_NONE;
+static uint8_t lastRepeatableValue = 0;
+static uint16_t irTimesRepeated = 0;
+static uint8_t lastIR6ColourIdx = 0;
 
 
 // brightnessSteps: a static array of brightness levels following a geometric
@@ -205,10 +205,9 @@ static void changeColor(uint32_t c, int16_t cct=-1)
       bool isRGB   = seg.hasRGB();    // is segment RGB capable
       bool hasW    = seg.hasWhite();  // do we have white/CCT channel
       bool isCCT   = seg.isCCT();     // is segment CCT capable
-      bool wSlider = seg.isWmanual(); // is white auto calculated (white slider NOT shown in UI)
       if (isRGB) mask |= 0x00FFFFFF;  // RGB
       if (hasW)  mask |= 0xFF000000;  // white
-      if (hasW && !wSlider && (c & 0xFF000000)) { // segment has white channel & white channel is auto calculated & white specified
+      if (hasW && (c & 0xFF000000)) { // segment has white channel & white channel is auto calculated & white specified
         seg.setColor(0, c | 0xFFFFFF); // for accurate/brighter mode we fake white (since button may not set white color to 0xFFFFFF)
       } else if (c & mask) seg.setColor(0, c & mask); // only apply if not black
       if (isCCT && cct >= 0) seg.setCCT(cct);
@@ -221,10 +220,9 @@ static void changeColor(uint32_t c, int16_t cct=-1)
     bool isRGB   = seg.hasRGB();    // is segment RGB capable
     bool hasW    = seg.hasWhite();  // do we have white/CCT channel
     bool isCCT   = seg.isCCT();     // is segment CCT capable
-    bool wSlider = seg.isWmanual(); // is white auto calculated (white slider NOT shown in UI)
     if (isRGB) mask |= 0x00FFFFFF;  // RGB
     if (hasW)  mask |= 0xFF000000;  // white
-    if (hasW && !wSlider && (c & 0xFF000000)) { // segment has white channel & white channel is auto calculated & white specified
+    if (hasW && (c & 0xFF000000)) { // segment has white channel & white channel is auto calculated & white specified
       seg.setColor(0, c | 0xFFFFFF); // for accurate/brighter mode we fake white (since button may not set white color to 0xFFFFFF)
     } else if (c & mask) seg.setColor(0, c & mask); // only apply if not black
     if (isCCT && cct >= 0) seg.setCCT(cct);
@@ -248,8 +246,8 @@ static void decodeIR24(uint32_t code)
   switch (code) {
     case IR24_BRIGHTER  : incBrightness();                                         break;
     case IR24_DARKER    : decBrightness();                                         break;
-    case IR24_OFF    : if (bri > 0) briLast = bri; bri = 0;                        break;
-    case IR24_ON        : bri = briLast;                                           break;
+    case IR24_OFF       : if (bri >  0) toggleOnOff();                             break;
+    case IR24_ON        : if (bri == 0) toggleOnOff();                             break;
     case IR24_RED       : changeColor(COLOR_RED);                                  break;
     case IR24_REDDISH   : changeColor(COLOR_REDDISH);                              break;
     case IR24_ORANGE    : changeColor(COLOR_ORANGE);                               break;
@@ -280,8 +278,8 @@ static void decodeIR24OLD(uint32_t code)
   switch (code) {
     case IR24_OLD_BRIGHTER  : incBrightness();                                        break;
     case IR24_OLD_DARKER    : decBrightness();                                        break;
-    case IR24_OLD_OFF       : if (bri > 0) briLast = bri; bri = 0;                    break;
-    case IR24_OLD_ON        : bri = briLast;                                          break;
+    case IR24_OLD_OFF       : if (bri >  0) toggleOnOff();                            break;
+    case IR24_OLD_ON        : if (bri == 0) toggleOnOff();                            break;
     case IR24_OLD_RED       : changeColor(COLOR_RED);                                 break;
     case IR24_OLD_REDDISH   : changeColor(COLOR_REDDISH);                             break;
     case IR24_OLD_ORANGE    : changeColor(COLOR_ORANGE);                              break;
@@ -312,8 +310,8 @@ static void decodeIR24CT(uint32_t code)
   switch (code) {
     case IR24_CT_BRIGHTER   : incBrightness();                     break;
     case IR24_CT_DARKER     : decBrightness();                     break;
-    case IR24_CT_OFF        : if (bri > 0) briLast = bri; bri = 0; break;
-    case IR24_CT_ON         : bri = briLast;                       break;
+    case IR24_CT_OFF        : if (bri >  0) toggleOnOff();         break;
+    case IR24_CT_ON         : if (bri == 0) toggleOnOff();         break;
     case IR24_CT_RED        : changeColor(COLOR_RED);              break;
     case IR24_CT_REDDISH    : changeColor(COLOR_REDDISH);          break;
     case IR24_CT_ORANGE     : changeColor(COLOR_ORANGE);           break;
@@ -349,8 +347,8 @@ static void decodeIR40(uint32_t code)
   switch (code) {
     case IR40_BPLUS        : incBrightness();                            break;
     case IR40_BMINUS       : decBrightness();                            break;
-    case IR40_OFF          : if (bri > 0) briLast = bri; bri = 0;        break;
-    case IR40_ON           : bri = briLast;                              break;
+    case IR40_OFF          : if (bri >  0) toggleOnOff();                break;
+    case IR40_ON           : if (bri == 0) toggleOnOff();                break;
     case IR40_RED          : changeColor(COLOR_RED);                     break;
     case IR40_REDDISH      : changeColor(COLOR_REDDISH);                 break;
     case IR40_ORANGE       : changeColor(COLOR_ORANGE);                  break;
@@ -397,8 +395,8 @@ static void decodeIR44(uint32_t code)
   switch (code) {
     case IR44_BPLUS       : incBrightness();                             break;
     case IR44_BMINUS      : decBrightness();                             break;
-    case IR44_OFF         : if (bri > 0) briLast = bri; bri = 0;         break;
-    case IR44_ON          : bri = briLast;                               break;
+    case IR44_OFF         : if (bri >  0) toggleOnOff();                 break;
+    case IR44_ON          : if (bri == 0) toggleOnOff();                 break;
     case IR44_RED         : changeColor(COLOR_RED);                      break;
     case IR44_REDDISH     : changeColor(COLOR_REDDISH);                  break;
     case IR44_ORANGE      : changeColor(COLOR_ORANGE);                   break;
@@ -447,27 +445,27 @@ static void decodeIR44(uint32_t code)
 static void decodeIR21(uint32_t code)
 {
     switch (code) {
-      case IR21_BRIGHTER:  incBrightness();                                        break;
-      case IR21_DARKER:    decBrightness();                                        break;
-      case IR21_OFF:       if (bri > 0) briLast = bri; bri = 0;                    break;
-      case IR21_ON:        bri = briLast;                                          break;
-      case IR21_RED:       changeColor(COLOR_RED);                                 break;
-      case IR21_REDDISH:   changeColor(COLOR_REDDISH);                             break;
-      case IR21_ORANGE:    changeColor(COLOR_ORANGE);                              break;
-      case IR21_YELLOWISH: changeColor(COLOR_YELLOWISH);                           break;
-      case IR21_GREEN:     changeColor(COLOR_GREEN);                               break;
-      case IR21_GREENISH:  changeColor(COLOR_GREENISH);                            break;
-      case IR21_TURQUOISE: changeColor(COLOR_TURQUOISE);                           break;
-      case IR21_CYAN:      changeColor(COLOR_CYAN);                                break;
-      case IR21_BLUE:      changeColor(COLOR_BLUE);                                break;
-      case IR21_DEEPBLUE:  changeColor(COLOR_DEEPBLUE);                            break;
-      case IR21_PURPLE:    changeColor(COLOR_PURPLE);                              break;
-      case IR21_PINK:      changeColor(COLOR_PINK);                                break;
-      case IR21_WHITE:     changeColor(COLOR_WHITE); changeEffect(FX_MODE_STATIC); break;
-      case IR21_FLASH:     presetFallback(1, FX_MODE_COLORTWINKLE,  0);            break;
-      case IR21_STROBE:    presetFallback(2, FX_MODE_RAINBOW_CYCLE, 0);            break;
-      case IR21_FADE:      presetFallback(3, FX_MODE_BREATH,        0);            break;
-      case IR21_SMOOTH:    presetFallback(4, FX_MODE_RAINBOW,       0);            break;
+      case IR21_BRIGHTER  : incBrightness();                                        break;
+      case IR21_DARKER    : decBrightness();                                        break;
+      case IR21_OFF       : if (bri >  0) toggleOnOff();                            break;
+      case IR21_ON        : if (bri == 0) toggleOnOff();                            break;
+      case IR21_RED       : changeColor(COLOR_RED);                                 break;
+      case IR21_REDDISH   : changeColor(COLOR_REDDISH);                             break;
+      case IR21_ORANGE    : changeColor(COLOR_ORANGE);                              break;
+      case IR21_YELLOWISH : changeColor(COLOR_YELLOWISH);                           break;
+      case IR21_GREEN     : changeColor(COLOR_GREEN);                               break;
+      case IR21_GREENISH  : changeColor(COLOR_GREENISH);                            break;
+      case IR21_TURQUOISE : changeColor(COLOR_TURQUOISE);                           break;
+      case IR21_CYAN      : changeColor(COLOR_CYAN);                                break;
+      case IR21_BLUE      : changeColor(COLOR_BLUE);                                break;
+      case IR21_DEEPBLUE  : changeColor(COLOR_DEEPBLUE);                            break;
+      case IR21_PURPLE    : changeColor(COLOR_PURPLE);                              break;
+      case IR21_PINK      : changeColor(COLOR_PINK);                                break;
+      case IR21_WHITE     : changeColor(COLOR_WHITE); changeEffect(FX_MODE_STATIC); break;
+      case IR21_FLASH     : presetFallback(1, FX_MODE_COLORTWINKLE,  0);            break;
+      case IR21_STROBE    : presetFallback(2, FX_MODE_RAINBOW_CYCLE, 0);            break;
+      case IR21_FADE      : presetFallback(3, FX_MODE_BREATH,        0);            break;
+      case IR21_SMOOTH    : presetFallback(4, FX_MODE_RAINBOW,       0);            break;
       default: return;
     }
     lastValidCode = code;
@@ -476,11 +474,11 @@ static void decodeIR21(uint32_t code)
 static void decodeIR6(uint32_t code)
 {
   switch (code) {
-    case IR6_POWER:        toggleOnOff();                                                    break;
-    case IR6_CHANNEL_UP:   incBrightness();                                                  break;
-    case IR6_CHANNEL_DOWN: decBrightness();                                                  break;
-    case IR6_VOLUME_UP:    changeEffect(relativeChange(effectCurrent, 1, 0, strip.getModeCount() -1)); break;
-    case IR6_VOLUME_DOWN:  changePalette(relativeChange(effectPalette, 1, 0, getPaletteCount() -1));
+    case IR6_POWER        : toggleOnOff();                                                              break;
+    case IR6_CHANNEL_UP   : incBrightness();                                                            break;
+    case IR6_CHANNEL_DOWN : decBrightness();                                                            break;
+    case IR6_VOLUME_UP    : changeEffect(relativeChange(effectCurrent, 1, 0, strip.getModeCount() -1)); break;
+    case IR6_VOLUME_DOWN  : changePalette(relativeChange(effectPalette, 1, 0, getPaletteCount() -1));
       switch(lastIR6ColourIdx) {
         case 0: changeColor(COLOR_RED);       break;
         case 1: changeColor(COLOR_REDDISH);   break;
@@ -509,15 +507,15 @@ static void decodeIR6(uint32_t code)
 static void decodeIR9(uint32_t code)
 {
   switch (code) {
-    case IR9_POWER      : toggleOnOff();                                                    break;
-    case IR9_A          : presetFallback(1, FX_MODE_COLORTWINKLE, effectPalette);           break;
-    case IR9_B          : presetFallback(2, FX_MODE_RAINBOW_CYCLE, effectPalette);          break;
-    case IR9_C          : presetFallback(3, FX_MODE_BREATH, effectPalette);                 break;
-    case IR9_UP         : incBrightness();                                                  break;
-    case IR9_DOWN       : decBrightness();                                                  break;
-    case IR9_LEFT       : changeEffectSpeed(-16);                                           break;
-    case IR9_RIGHT      : changeEffectSpeed(16);                                            break;
-    case IR9_SELECT     : changeEffect(relativeChange(effectCurrent, 1, 0, strip.getModeCount() -1)); break;
+    case IR9_POWER  : toggleOnOff();                                                              break;
+    case IR9_A      : presetFallback(1, FX_MODE_COLORTWINKLE, effectPalette);                     break;
+    case IR9_B      : presetFallback(2, FX_MODE_RAINBOW_CYCLE, effectPalette);                    break;
+    case IR9_C      : presetFallback(3, FX_MODE_BREATH, effectPalette);                           break;
+    case IR9_UP     : incBrightness();                                                            break;
+    case IR9_DOWN   : decBrightness();                                                            break;
+    case IR9_LEFT   : changeEffectSpeed(-16);                                                     break;
+    case IR9_RIGHT  : changeEffectSpeed(16);                                                      break;
+    case IR9_SELECT : changeEffect(relativeChange(effectCurrent, 1, 0, strip.getModeCount() -1)); break;
     default: return;
   }
   lastValidCode = code;
@@ -549,36 +547,31 @@ Sample:
 */
 static void decodeIRJson(uint32_t code)
 {
-  char objKey[10];
-  char fileName[16];
-  String cmdStr;
-  JsonObject fdo;
-  JsonObject jsonCmdObj;
+  char objKey[16]; sprintf_P(objKey, PSTR("0x%lX"), (unsigned long)code);
 
-  if (!requestJSONBufferLock(13)) return;
-
-  sprintf_P(objKey, PSTR("\"0x%lX\":"), (unsigned long)code);
-  strcpy_P(fileName, PSTR("/ir.json")); // for FS.exists()
+  PSRAMDynamicJsonDocument doc(4096);   // should be adequate for regular/most common IR commands (but not for i.e. entire preset)
+  StaticJsonDocument<200> filter;
+  filter[objKey]["cmd"] = true;
+  filter[objKey]["rpt"] = true;
+  filter[objKey]["PL"] = true;
+  filter[objKey]["FX"] = true;
+  filter[objKey]["FP"] = true;
 
   // attempt to read command from ir.json
-  // this may fail for two reasons: ir.json does not exist or IR code not found
-  // if the IR code is not found readObjectFromFile() will clean() doc JSON document
-  // so we can differentiate between the two
-  readObjectFromFile(fileName, objKey, pDoc);
-  fdo = pDoc->as<JsonObject>();
-  lastValidCode = 0;
-  if (fdo.isNull()) {
-    //the received code does not exist
-    if (!WLED_FS.exists(fileName)) errorFlag = ERR_FS_IRLOAD; //warn if IR file itself doesn't exist
-    releaseJSONBufferLock();
+  if (!readJSONFromFile(PSTR("/ir.json"), &doc, &filter)) {
+    DEBUG_PRINTLN(F("Opening ir.json failed."));
+    errorFlag = ERR_FS_IRLOAD; //warn if IR file itself doesn't exist
     return;
   }
 
-  cmdStr = fdo["cmd"].as<String>();
-  jsonCmdObj = fdo["cmd"]; //object
+  JsonObject fdo = doc.as<JsonObject>();
+  if (fdo[objKey].isNull()) return;  //the received code does not exist
 
-  if (jsonCmdObj.isNull())  // we could also use: fdo["cmd"].is<String>()
-  {
+  lastValidCode = 0;
+
+  JsonObject jsonCmdObj = fdo[objKey]["cmd"]; //object
+  if (jsonCmdObj.isNull()) {
+    String cmdStr = fdo[objKey]["cmd"].as<String>();
     if (cmdStr.startsWith("!")) {
       // call limited set of C functions
       if (cmdStr.startsWith(F("!incBri"))) {
@@ -590,16 +583,16 @@ static void decodeIRJson(uint32_t code)
         decBrightness();
         stateUpdated(CALL_MODE_BUTTON_PRESET);
       } else if (cmdStr.startsWith(F("!presetF"))) { //!presetFallback
-        uint8_t p1 = fdo["PL"] | 1;
-        uint8_t p2 = fdo["FX"] | hw_random8(strip.getModeCount() -1);
-        uint8_t p3 = fdo["FP"] | 0;
+        uint8_t p1 = fdo[objKey]["PL"] | 1;
+        uint8_t p2 = fdo[objKey]["FX"] | hw_random8(strip.getModeCount() -1);
+        uint8_t p3 = fdo[objKey]["FP"] | 0;
         presetFallback(p1, p2, p3);
         stateUpdated(CALL_MODE_BUTTON_PRESET);
       }
     } else {
       // HTTP API command
-      String apireq = "win"; apireq += '&';                        // reduce flash string usage
-      if (cmdStr.indexOf("~") > 0 || fdo["rpt"]) lastValidCode = code; // repeatable action
+      String apireq = "win"; apireq += '&';                        // reduce RAM string usage
+      if (cmdStr.indexOf("~") > 0 || fdo[objKey]["rpt"]) lastValidCode = code; // repeatable action
       if (!cmdStr.startsWith(apireq)) cmdStr = apireq + cmdStr;    // if no "win&" prefix
       if (!irApplyToAllSelected && cmdStr.indexOf(F("SS="))<0) {
         char tmp[10];
@@ -607,11 +600,11 @@ static void decodeIRJson(uint32_t code)
         cmdStr += tmp;
       }
       fdo.clear();                                                 // clear JSON buffer (it is no longer needed)
-      handleSet(nullptr, cmdStr, false);                           // no stateUpdated() call here
-      stateUpdated(CALL_MODE_BUTTON_PRESET);
+      handleSet(nullptr, cmdStr, false);                           // stateUpdated(CALL_MODE_NO_NOTIFY) called here
+      notify(CALL_MODE_BUTTON_PRESET);                             // since notifications are not sent in handleSet()
     }
   } else {
-    // command is JSON object
+    // command is JSON object (limited to small set of keys to fit into 4k document)
     if (jsonCmdObj[F("psave")].isNull()) {
       if (irApplyToAllSelected && jsonCmdObj["seg"].is<JsonArray>()) {
         JsonObject seg = jsonCmdObj["seg"][0];                    // take 1st segment from array and use it to apply to all selected segments
@@ -625,10 +618,9 @@ static void decodeIRJson(uint32_t code)
       char pname[33];
       sprintf_P(pname, PSTR("IR Preset %d"), psave);
       fdo.clear();
-      if (psave > 0 && psave < 251) savePreset(psave, pname, fdo);
+      if (psave > 0 && psave < 251) savePreset(psave, pname, fdo);  // saves current state asynchronously (empty fdo)
     }
   }
-  releaseJSONBufferLock();
 }
 
 static void applyRepeatActions()

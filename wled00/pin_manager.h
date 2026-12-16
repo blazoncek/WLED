@@ -57,6 +57,7 @@ enum struct PinOwner : uint8_t {
   DMX           = 0x8A,   // 'DMX'  == hard-coded to IO2
   HW_I2C        = 0x8B,   // 'I2C'  == hardware I2C pins (4&5 on ESP8266, 21&22 on ESP32)
   HW_SPI        = 0x8C,   // 'SPI'  == hardware (V)SPI pins (13,14&15 on ESP8266, 5,18&23 on ESP32)
+  HUB75         = 0x8E,   // 'Hub75' == Hub75 driver
   // Use UserMod IDs from const.h here
   UM_Unspecified       = USERMOD_ID_UNSPECIFIED,        // 0x01
   UM_Example           = USERMOD_ID_EXAMPLE,            // 0x02 // Usermod "usermod_v2_example.h"
@@ -91,32 +92,34 @@ static_assert(0u == static_cast<uint8_t>(PinOwner::None), "PinOwner::None must b
 
 namespace PinManager {
   // De-allocates a single pin
-  bool deallocatePin(byte gpio, PinOwner tag);
+  bool deallocatePin(int8_t gpio, PinOwner tag);
   // De-allocates multiple pins but only if all can be deallocated (PinOwner has to be specified)
-  bool deallocateMultiplePins(const uint8_t *pinArray, byte arrayElementCount, PinOwner tag);
-  bool deallocateMultiplePins(const managed_pin_type *pinArray, byte arrayElementCount, PinOwner tag);
+  bool deallocateMultiplePins(const int8_t *pinArray, size_t arrayElementCount, PinOwner tag);
+  bool deallocateMultiplePins(const managed_pin_type *pinArray, size_t arrayElementCount, PinOwner tag);
   // Allocates a single pin, with an owner tag.
   // De-allocation requires the same owner tag (or override)
-  bool allocatePin(byte gpio, bool output, PinOwner tag);
+  bool allocatePin(int8_t gpio, bool output, PinOwner tag);
   // Allocates all the pins, or allocates none of the pins, with owner tag.
   // Provided to simplify error condition handling in clients
   // using more than one pin, such as I2C, SPI, rotary encoders,
   // ethernet, etc..
-  bool allocateMultiplePins(const managed_pin_type * mptArray, byte arrayElementCount, PinOwner tag );
+  bool allocateMultiplePins(const managed_pin_type * mptArray, size_t arrayElementCount, PinOwner tag);
+  bool allocateMultiplePins(const int8_t * mptArray, size_t arrayElementCount, PinOwner tag, bool output);
 
   [[deprecated("Replaced by three-parameter allocatePin(gpio, output, ownerTag), for improved debugging")]]
-  inline bool allocatePin(byte gpio, bool output = true) { return allocatePin(gpio, output, PinOwner::None); }
+  inline bool allocatePin(int8_t gpio, bool output = true) { return allocatePin(gpio, output, PinOwner::None); }
   [[deprecated("Replaced by two-parameter deallocatePin(gpio, ownerTag), for improved debugging")]]
-  inline void deallocatePin(byte gpio) { deallocatePin(gpio, PinOwner::None); }
+  inline void deallocatePin(int8_t gpio) { deallocatePin(gpio, PinOwner::None); }
 
   // will return true for reserved pins
-  bool isPinAllocated(byte gpio, PinOwner tag = PinOwner::None);
+  bool isPinAllocated(int8_t gpio, PinOwner tag = PinOwner::None);
   // will return false for reserved pins
-  bool isPinOk(byte gpio, bool output = true);
-  
-  bool isReadOnlyPin(byte gpio);
+  bool isPinOk(int8_t gpio, bool output = true);
 
-  PinOwner getPinOwner(byte gpio);
+  bool isReadOnlyPin(int8_t gpio);
+  bool isAnalogPin(int8_t gpio); // returns true if pin has ADC capability, otherwise false
+
+  PinOwner getPinOwner(int8_t gpio);
 
   #ifdef ARDUINO_ARCH_ESP32
   byte allocateLedc(byte channels);

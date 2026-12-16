@@ -20,7 +20,6 @@ void longPressAction(uint8_t b=0);
 void doublePressAction(uint8_t b=0);
 bool isButtonPressed(uint8_t b=0);
 void handleButton();
-void handleIO();
 void touchButtonISR();
 
 //cfg.cpp
@@ -35,23 +34,23 @@ void initDMX();
 void handleDMX();
 
 //e131.cpp
+void handleDDPPacket(e131_packet_t* p, IPAddress clientIP, byte protocol);
+#ifndef WLED_USE_DDP_ONLY
 void handleE131Packet(e131_packet_t* p, IPAddress clientIP, byte protocol);
-void handleArtnetPollReply(IPAddress ipAddress);
-void prepareArtnetPollReply(ArtPollReply* reply);
-void sendArtnetPollReply(ArtPollReply* reply, IPAddress ipAddress, uint16_t portAddress);
+#endif
 
 //file.cpp
 bool handleFileRead(AsyncWebServerRequest*, String path);
 bool writeObjectToFileUsingId(const char* file, uint16_t id, const JsonDocument* content);
 bool writeObjectToFile(const char* file, const char* key, const JsonDocument* content);
-bool readObjectFromFileUsingId(const char* file, uint16_t id, JsonDocument* dest, const JsonDocument* filter = nullptr);
-bool readObjectFromFile(const char* file, const char* key, JsonDocument* dest, const JsonDocument* filter = nullptr);
+bool readJSONFromFile(const char* file, JsonDocument* dest, const JsonDocument* filter = nullptr);
+bool readObjectFromFileUsingId(const char* file, uint16_t id, JsonDocument* dest);
+bool readObjectFromFile(const char* file, const char* key, JsonDocument* dest);
 void updateFSInfo();
-void closeFile();
 inline bool writeObjectToFileUsingId(const String &file, uint16_t id, const JsonDocument* content) { return writeObjectToFileUsingId(file.c_str(), id, content); };
 inline bool writeObjectToFile(const String &file, const char* key, const JsonDocument* content) { return writeObjectToFile(file.c_str(), key, content); };
-inline bool readObjectFromFileUsingId(const String &file, uint16_t id, JsonDocument* dest, const JsonDocument* filter = nullptr) { return readObjectFromFileUsingId(file.c_str(), id, dest); };
-inline bool readObjectFromFile(const String &file, const char* key, JsonDocument* dest, const JsonDocument* filter = nullptr) { return readObjectFromFile(file.c_str(), key, dest); };
+inline bool readObjectFromFileUsingId(const String &file, uint16_t id, JsonDocument* dest) { return readObjectFromFileUsingId(file.c_str(), id, dest); };
+inline bool readObjectFromFile(const String &file, const char* key, JsonDocument* dest) { return readObjectFromFile(file.c_str(), key, dest); };
 bool initFS();
 
 //hue.cpp
@@ -61,6 +60,18 @@ void onHueError(void* arg, AsyncClient* client, int8_t error);
 void onHueConnect(void* arg, AsyncClient* client);
 void sendHuePoll();
 void onHueData(void* arg, AsyncClient* client, void *data, size_t len);
+
+//image_loader.cpp
+#ifdef WLED_ENABLE_GIF
+class Segment;
+bool fileSeekCallback(unsigned long position);
+unsigned long filePositionCallback(void);
+int fileReadCallback(void);
+int fileReadBlockCallback(void * buffer, int numberOfBytes);
+int fileSizeCallback(void);
+byte renderImageToSegment(Segment &seg);
+void endImagePlayback(Segment* seg);
+#endif
 
 //improv.cpp
 enum ImprovRPCType {
@@ -109,20 +120,20 @@ bool getJsonValue(const JsonVariant& element, DestType& destination, const Defau
 void setValuesFromSegment(uint8_t s);
 #define setValuesFromMainSeg()          setValuesFromSegment(strip.getMainSegmentId())
 #define setValuesFromFirstSelectedSeg() setValuesFromSegment(strip.getFirstSelectedSegId())
-void toggleOnOff();
-void applyBri();
-void applyFinalBri();
+void toggleOnOff(); // starts on/off transition
+void applyBri(); // applies briT to strip
+void applyFinalBri(); // updates global briXxx variables and forces strip update
 void applyValuesToSelectedSegs();
 void colorUpdated(byte callMode);
 void stateUpdated(byte callMode);
 void updateInterfaces(uint8_t callMode);
-void handleTransitions();
+void handleBrightness();
+void toggleRelay(bool on);
 void handleNightlight();
 
 #ifdef WLED_ENABLE_LOXONE
 //lx_parser.cpp
-bool parseLx(int lxValue, byte* rgbw);
-void parseLxJson(int lxValue, byte segId, bool secondary);
+bool parseLx(int lxValue, CRGBA &rgbw);
 #endif
 
 //mqtt.cpp
@@ -130,10 +141,10 @@ bool initMqtt();
 void publishMqtt();
 
 //ntp.cpp
+String getTZNamesJSONString();
 void handleTime();
 void handleNetworkTime();
-void sendNTPPacket();
-bool checkNTPResponse();
+time_t getLocalTimeFromUTC(time_t utcTime);
 void updateLocalTime();
 void getTimeString(char* out);
 bool checkCountdown();
@@ -141,12 +152,37 @@ void setCountdown();
 byte weekdayMondayFirst();
 void checkTimers();
 void calculateSunriseAndSunset();
+time_t getSunrise();
+time_t getSunset();
 void setTimeFromAPI(uint32_t timein);
+
+constexpr uint8_t TH_SUNRISE = 255;
+constexpr uint8_t TH_SUNSET = 254;
+
+struct Timer {
+  uint8_t preset;
+  uint8_t hour;
+  int8_t minute;
+  uint8_t weekdays;
+  uint8_t monthStart;
+  uint8_t monthEnd;
+  uint8_t dayStart;
+  uint8_t dayEnd;
+  inline bool isEnabled() const { return (weekdays & 0x01) && (preset != 0); }
+  inline bool isSunrise() const { return hour == TH_SUNRISE; }
+  inline bool isSunset() const { return hour == TH_SUNSET; }
+  inline bool isRegular() const { return hour < TH_SUNSET; }
+  Timer() : preset(0), hour(0), minute(0), weekdays(255), monthStart(1), monthEnd(12), dayStart(1), dayEnd(31) {}
+  Timer(uint8_t p, uint8_t h, int8_t m, uint8_t wd, uint8_t ms = 1, uint8_t me = 12, uint8_t ds = 1, uint8_t de = 31)
+    : preset(p), hour(h), minute(m), weekdays(wd), monthStart(ms), monthEnd(me), dayStart(ds), dayEnd(de) {}
+};
+
+void addTimer(uint8_t preset, uint8_t hour, int8_t minute, uint8_t weekdays,
+              uint8_t monthStart = 1, uint8_t monthEnd = 12, uint8_t dayStart = 1, uint8_t dayEnd = 31);
+void clearTimers();
 
 //overlay.cpp
 void handleOverlayDraw();
-void _overlayAnalogCountdown();
-void _overlayAnalogClock();
 
 //playlist.cpp
 void shufflePlaylist();
@@ -161,7 +197,7 @@ bool presetNeedsSaving();
 void initPresetsFile();
 void handlePresets();
 bool applyPreset(byte index, byte callMode = CALL_MODE_DIRECT_CHANGE);
-bool applyPresetFromPlaylist(byte index);
+bool doApplyPreset(uint8_t index, uint8_t callMode);
 void applyPresetWithFallback(uint8_t presetID, uint8_t callMode, uint8_t effectID = 0, uint8_t paletteID = 0);
 inline bool applyTemporaryPreset() {return applyPreset(255);};
 void savePreset(byte index, const char* pname = nullptr, JsonObject saveobj = JsonObject());
@@ -181,7 +217,7 @@ typedef struct WizMoteMessageStructure {
   uint8_t button;   // Identifies which button is being pressed
   uint8_t dt2;      // Battery Level Data Type (0x01)
   uint8_t batLevel; // Battery Level 0-100
-  
+
   uint8_t byte10;   // Unknown, maybe checksum
   uint8_t byte11;   // Unknown, maybe checksum
   uint8_t byte12;   // Unknown, maybe checksum
@@ -196,7 +232,7 @@ bool handleSet(AsyncWebServerRequest *request, const String& req, bool apply=tru
 //udp.cpp
 void notify(byte callMode, bool followUp=false);
 uint8_t realtimeBroadcast(uint8_t type, IPAddress client, uint16_t length, const uint8_t *buffer, uint8_t bri=255, bool isRGBW=false);
-void realtimeLock(uint32_t timeoutMs, byte md = REALTIME_MODE_GENERIC);
+void realtimeLock(uint32_t timeoutMs = UINT32_MAX, byte md = REALTIME_MODE_GENERIC);
 void exitRealtime();
 void handleNotifications();
 void setRealtimePixel(uint16_t i, byte r, byte g, byte b, byte w);
@@ -204,21 +240,6 @@ void refreshNodeList();
 void sendSysInfoUDP();
 void espNowSentCB(uint8_t* address, uint8_t status);
 void espNowReceiveCB(uint8_t* address, uint8_t* data, uint8_t len, signed int rssi, bool broadcast);
-
-//network.cpp
-bool initEthernet(); // result is informational
-int  getSignalQuality(int rssi);
-IPAddress resolveHostname(const String& hostname, bool useMDNS = true);
-void fillMAC2Str(char *str, const uint8_t *mac);
-void fillStr2MAC(uint8_t *mac, const char *str);
-#ifndef WLED_DISABLE_ESPNOW
-void initESPNow(bool resetAP = false);
-void stopESPNow();
-void sendESPNowHeartBeat();
-#endif
-int  findWiFi(bool doScan = false);
-bool isWiFiConfigured();
-void WiFiEvent(WiFiEvent_t event);
 
 //usermods_list.cpp
 void registerUsermods();
@@ -233,10 +254,10 @@ void registerUsermods();
 #define inoise8 perlin8   // fastled legacy alias
 #define inoise16 perlin16 // fastled legacy alias
 #define hex2int(a) (((a)>='0' && (a)<='9') ? (a)-'0' : ((a)>='A' && (a)<='F') ? (a)-'A'+10 : ((a)>='a' && (a)<='f') ? (a)-'a'+10 : 0)
-[[gnu::pure]] int getNumVal(const String& req, uint16_t pos);
+int getNumVal(const String& req, uint16_t pos);
 void parseNumber(const char* str, byte& val, byte minv=0, byte maxv=255);
-bool getVal(JsonVariant elem, byte& val, byte minv=0, byte maxv=255); // getVal supports inc/decrementing and random ("X~Y(r|~[w][-][Z])" form)
-[[gnu::pure]] bool getBoolVal(const JsonVariant &elem, bool dflt);
+bool getVal(const JsonVariant &elem, byte& val, byte minv=0, byte maxv=255); // getVal supports inc/decrementing and random ("X~Y(r|~[w][-][Z])" form)
+bool getBoolVal(const JsonVariant &elem, bool dflt);
 bool updateVal(const char* req, const char* key, byte& val, byte minv=0, byte maxv=255);
 size_t printSetFormCheckbox(Print& settingsScript, const char* key, int val);
 size_t printSetFormValue(Print& settingsScript, const char* key, int val);
@@ -244,7 +265,7 @@ size_t printSetFormValue(Print& settingsScript, const char* key, const char* val
 size_t printSetFormIndex(Print& settingsScript, const char* key, int index);
 size_t printSetIdHTML(Print& settingsScript, const char* key, const char* val);
 //void prepareHostname(char* hostname, size_t maxLen = 32);
-[[gnu::pure]] bool isAsterisksOnly(const char* str, byte maxLen);
+bool isAsterisksOnly(const char* str, byte maxLen);
 bool requestJSONBufferLock(uint8_t module=255);
 void releaseJSONBufferLock();
 uint8_t extractModeName(uint8_t mode, const char *src, char *dest, uint8_t maxLen);
@@ -285,33 +306,31 @@ uint32_t hw_random(uint32_t lowerlimit, uint32_t upperlimit);
 //template <typename T> T hw_random(T lowerlimit, T upperlimit) { return static_cast<T>(hw_random((uint32_t)lowerlimit, (uint32_t)upperlimit)); }
 
 // memory allocation wrappers
-extern "C" {
-  #if defined(BOARD_HAS_PSRAM)
-  void *p_malloc(size_t);           // prefer PSRAM over DRAM
-  void *p_calloc(size_t, size_t);   // prefer PSRAM over DRAM
-  void *p_realloc(void *, size_t);  // prefer PSRAM over DRAM
-  inline void p_free(void *ptr) { heap_caps_free(ptr); }
-  #else
-  #define p_malloc d_malloc
-  #define p_calloc d_calloc
-  #define p_realloc d_realloc
-  #define p_free d_free
-  #endif
-  void *d_malloc(size_t);           // prefer DRAM over PSRAM
-  void *d_calloc(size_t, size_t);   // prefer DRAM over PSRAM
-  void *d_realloc(void *, size_t);  // prefer DRAM over PSRAM
-  #ifdef ESP8266
-  inline void d_free(void *ptr) { free(ptr); }
-  #else
-  inline void d_free(void *ptr) { heap_caps_free(ptr); }
-  #endif
-}
-#ifndef ESP8266
-inline size_t getFreeHeapSize() { return heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT); } // returns free heap (ESP.getFreeHeap() can include other memory types)
-inline size_t getContiguousFreeHeap() { return heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT); } // returns largest contiguous free block
-#else
+#define p_malloc d_malloc //legacy
+#define p_calloc d_calloc //legacy
+#define p_realloc d_realloc //legacy
+#define p_free d_free //legacy
+#ifdef ESP8266
+#define d_malloc malloc
+#define d_calloc calloc
+#define d_realloc realloc
+#define d_free free
 inline size_t getFreeHeapSize() { return ESP.getFreeHeap(); } // returns free heap
-inline size_t getContiguousFreeHeap() { return ESP.getMaxFreeBlockSize(); } // returns largest contiguous free block
+inline size_t getContinuousFreeHeap() { return ESP.getMaxFreeBlockSize(); } // returns largest continuous free block
+#else
+extern "C" {
+  void *d_malloc(size_t);
+  void *d_calloc(size_t, size_t);
+  void *d_realloc(void *, size_t);
+  inline void d_free(void *ptr) { heap_caps_free(ptr); }
+}
+inline size_t getFreeHeapSize() { return heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT); } // returns free heap (ESP.getFreeHeap() can include other memory types)
+inline size_t getContinuousFreeHeap() { return heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT); } // returns largest continuous free block
+#endif
+void *allocate_buffer(size_t size, uint32_t type);
+// preloading PSRAM buffers into cache is only reasonable on S2 & S3
+#if defined(BOARD_HAS_PSRAM) && (defined(CONFIG_IDF_TARGET_ESP32S2) || defined(CONFIG_IDF_TARGET_ESP32S3))
+void preload_psram_buffer(void* psram_buf, size_t buf_size);
 #endif
 #define BFRALLOC_NOBYTEACCESS    (1 << 0) // ESP32 has 32bit accessible DRAM (usually ~50kB free) that must not be byte-accessed
 #define BFRALLOC_PREFER_DRAM     (1 << 1) // prefer DRAM over PSRAM
@@ -371,6 +390,20 @@ uint32_t sqrt32_bw(uint32_t x);
 #define fmod_t fmodf
 #define floor_t floorf
 */
+
+// PRNG for 16bit and 8bit random numbers used by some effects (fastled replacement)
+namespace PRNG {
+  extern uint16_t seed;
+
+  inline void setSeed(uint16_t s) { seed = s; }
+  inline uint16_t getSeed() { return seed; }
+  uint16_t random16();
+  uint16_t random16(uint16_t lim);
+  uint16_t random16(uint16_t min, uint16_t lim);
+  uint8_t random8();
+  uint8_t random8(uint8_t lim);
+  uint8_t random8(uint8_t min, uint8_t lim);
+}
 
 //wled_serial.cpp
 void handleSerial();

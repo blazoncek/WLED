@@ -4,7 +4,7 @@
 	<meta content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" name="viewport">
 	<meta charset="utf-8">
 	<title>DMX Settings</title>
-	<script src="common.js" async type="text/javascript"></script>
+	<script src="common.js" type="text/javascript"></script>
 	<script>
 	function HW(){window.open("https://github.com/wled/WLED/wiki/DMX");}
 	function GCH(num) {
@@ -25,7 +25,7 @@
 			if (i>=numCh) {
 				gId("CH"+(i+1) + "s").style.opacity = "0.5";
 				gId("CH"+(i+1)).disabled = true;
-				
+
 			} else {
 				gId("CH"+(i+1) + "s").style.opacity = "1";
 				gId("CH"+(i+1)).disabled = false;

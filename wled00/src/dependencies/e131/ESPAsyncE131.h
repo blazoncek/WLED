@@ -26,7 +26,7 @@
 #ifndef ESPASYNCE131_H_
 #define ESPASYNCE131_H_
 
-#ifdef ESP32
+#ifdef ARDUINO_ARCH_ESP32
 #include <WiFi.h>
 #include <AsyncUDP.h>
 #elif defined (ESP8266)
@@ -50,8 +50,13 @@ typedef struct ip_addr ip4_addr_t;
 #define ARTNET_DEFAULT_PORT 6454
 #define DDP_DEFAULT_PORT    4048
 
-#define DDP_PUSH_FLAG 0x01
-#define DDP_TIMECODE_FLAG 0x10
+#define DDP_HEADER_SIZE   10   // increases to 14 if timecode flag is set
+#define DDP_VERSION_MASK  0xC0
+#define DDP_PUSH_FLAG     0x01
+#define DDP_QUERY_FLAG    0x02
+#define DDP_REPLY_FLAG    0x04
+#define DDP_STORAGE_FLAG  0x08
+#define DDP_TIMECODE_FLAG 0x10 // unsupported in struct
 
 #define DDP_TYPE_RGB24  0x0B // 00 001 011 (RGB , 8 bits per channel, 3 channels)
 #define DDP_TYPE_RGBW32 0x1B // 00 011 011 (RGBW, 8 bits per channel, 4 channels)
@@ -226,6 +231,7 @@ class ESPAsyncE131 {
 
     // Generic UDP listener, no physical or IP configuration
     bool begin(bool multicast, uint16_t port = E131_DEFAULT_PORT, uint16_t universe = 1, uint8_t n = 1);
+    void end() { udp.close(); }
 };
 
 // Class to track e131 package priority

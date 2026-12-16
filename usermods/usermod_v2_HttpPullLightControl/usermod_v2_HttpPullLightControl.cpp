@@ -47,7 +47,7 @@ String HttpPullLightControl::generateUniqueId() {
   uint8_t mac[6];
   WiFi.macAddress(mac);
   char macStr[18];
-  sprintf(macStr, "%02x:%02x:%02x:%02x:%02x:%02x", mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
+  sprintf_P(macStr, PSTR("%02x:%02x:%02x:%02x:%02x:%02x"), mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
   // Set the MAC Address to a string and make it UPPERcase
   String macString = String(macStr);
   macString.toUpperCase();
@@ -62,7 +62,7 @@ String HttpPullLightControl::generateUniqueId() {
     return sha1(input);
   #endif
 
-  #ifdef ESP32
+  #ifdef ARDUINO_ARCH_ESP32
     // For ESP32 we use the mbedtls library which is built into the ESP32 core
     int status = 0;
     unsigned char shaResult[20]; // SHA1 produces a hash of 20 bytes  (which is 40 HEX characters)

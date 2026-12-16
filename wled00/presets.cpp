@@ -1,4 +1,5 @@
 #include "wled.h"
+#include <StreamUtils.h>
 
 /*
  * Methods to handle saving and loading presets to/from the filesystem
@@ -23,7 +24,7 @@ const char *getPresetsFileName(bool persistent) {
 }
 
 bool presetNeedsSaving() {
-  return presetToSave;
+  return presetToSave > 0;
 }
 
 static void doSaveState() {
@@ -51,16 +52,18 @@ static void doSaveState() {
 /*
   #ifdef WLED_DEBUG
     DEBUG_PRINTLN(F("Serialized preset"));
-    serializeJson(*pDoc,Serial);
+    WriteBufferingStream bufferedSerial(Serial, 64);
+    serializeJsonPretty(*pDoc,bufferedSerial);
+    bufferedSerial.flush();
     DEBUG_PRINTLN();
   #endif
 */
   #if defined(ARDUINO_ARCH_ESP32)
   if (!persist) {
-    p_free(tmpRAMbuffer);
+    d_free(tmpRAMbuffer);
     size_t len = measureJson(*pDoc) + 1;
     // if possible use SPI RAM on ESP32
-    tmpRAMbuffer = (char*)p_malloc(len);
+    tmpRAMbuffer = (char*)d_malloc(len);
     if (tmpRAMbuffer!=nullptr) {
       serializeJson(*pDoc, tmpRAMbuffer, len);
     } else {
@@ -73,12 +76,16 @@ static void doSaveState() {
   if (persist) presetsModifiedTime = toki.second(); //unix time
   releaseJSONBufferLock();
   updateFSInfo();
+  // when saving preset/playlist, the API does not include "ps" or "pl" so we need to set those explicitly here
+  // the actual ID was stored in "psave" key
+  if (playlistSave) currentPlaylist = presetToSave;
+  else              currentPreset   = presetToSave;
 
   // clean up
   saveLedmap   = -1;
   presetToSave = 0;
-  p_free(saveName);
-  p_free(quickLoad);
+  d_free(saveName);
+  d_free(quickLoad);
   saveName = nullptr;
   quickLoad = nullptr;
   playlistSave = false;
@@ -86,47 +93,35 @@ static void doSaveState() {
 
 bool getPresetName(byte index, String& name)
 {
-  if (!requestJSONBufferLock(19)) return false;
-  bool presetExists = false;
-  if (readObjectFromFileUsingId(getPresetsFileName(), index, pDoc)) {
-    JsonObject fdo = pDoc->as<JsonObject>();
-    if (fdo["n"]) {
-      name = (const char*)(fdo["n"]);
-      presetExists = true;
+  StaticJsonDocument<256> doc;
+  StaticJsonDocument<64> filter;
+  char pName[5]; snprintf_P(pName, sizeof(pName), PSTR("%d"), (int)index);
+  filter[pName]["n"] = true;
+  if (readJSONFromFile(getPresetsFileName(), &doc, &filter)) {
+    JsonObject fdo = doc.as<JsonObject>();
+    if (fdo[pName]["n"].is<const char *>()) {
+      name = (const char*)(fdo[pName]["n"]);
+      return true;
     }
   }
-  releaseJSONBufferLock();
-  return presetExists;
+  return false;
 }
 
 void initPresetsFile()
 {
-  char fileName[33]; strncpy_P(fileName, getPresetsFileName(), 32); fileName[32] = 0; //use PROGMEM safe copy as FS.open() does not
+  char fileName[33]; strncpy_P(fileName, getPresetsFileName(), sizeof(fileName)-1); fileName[32] = 0; //use PROGMEM safe copy as FS.open() does not
   if (WLED_FS.exists(fileName)) return;
 
-  StaticJsonDocument<64> doc;
-  JsonObject sObj = doc.to<JsonObject>();
-  sObj.createNestedObject("0");
   File f = WLED_FS.open(fileName, "w");
-  if (!f) {
+  if (f) {
+    f.print(F("{\"0\":{}}"));
+    f.close();
+  } else
     errorFlag = ERR_FS_GENERAL;
-    return;
-  }
-  serializeJson(doc, f);
-  f.close();
-}
-
-bool applyPresetFromPlaylist(byte index)
-{
-  DEBUG_PRINTF_P(PSTR("Request to apply preset: %d\n"), index);
-  presetToApply = index;
-  callModeToApply = CALL_MODE_DIRECT_CHANGE;
-  return true;
 }
 
 bool applyPreset(byte index, byte callMode)
 {
-  unloadPlaylist(); // applying a preset unloads the playlist (#3827)
   DEBUG_PRINTF_P(PSTR("Request to apply preset: %u\n"), index);
   presetToApply = index;
   callModeToApply = callMode;
@@ -144,24 +139,25 @@ void applyPresetWithFallback(uint8_t index, uint8_t callMode, uint8_t effectID, 
 
 void handlePresets()
 {
-  byte presetErrFlag = ERR_NONE;
+  // handlePreset() is called from loop(), so there is no need to suspend strip
   if (presetToSave) {
-    strip.suspend();
     doSaveState();
-    strip.resume();
-    return;
+  } else {    
+    if (presetToApply) { // preset waiting to apply
+      if (doApplyPreset(presetToApply, callModeToApply)) {
+        presetToApply = 0; //clear request for preset
+        callModeToApply = CALL_MODE_INIT;
+      }
+    }
   }
+}
 
-  if (presetToApply == 0 || !requestJSONBufferLock(9)) return; // no preset waiting to apply, or JSON buffer is already allocated, return to loop until free
+bool doApplyPreset(uint8_t tmpPreset, uint8_t tmpMode)
+{
+  if (!requestJSONBufferLock(9)) return false; // JSON buffer is already allocated
 
   bool changePreset = false;
-  uint8_t tmpPreset = presetToApply; // store temporary since deserializeState() may call applyPreset()
-  uint8_t tmpMode   = callModeToApply;
-
-  JsonObject fdo;
-
-  presetToApply = 0; //clear request for preset
-  callModeToApply = 0;
+  byte presetErrFlag = ERR_NONE;
 
   DEBUG_PRINTF_P(PSTR("Applying preset: %u\n"), (unsigned)tmpPreset);
 
@@ -178,7 +174,7 @@ void handlePresets()
   {
   presetErrFlag = readObjectFromFileUsingId(getPresetsFileName(tmpPreset < 255), tmpPreset, pDoc) ? ERR_NONE : ERR_FS_PLOAD;
   }
-  fdo = pDoc->as<JsonObject>();
+  JsonObject fdo = pDoc->as<JsonObject>();
 
   // only reset errorflag if previous error was preset-related
   if ((errorFlag == ERR_NONE) || (errorFlag == ERR_FS_PLOAD)) errorFlag = presetErrFlag;
@@ -186,39 +182,43 @@ void handlePresets()
   //HTTP API commands
   const char* httpwin = fdo["win"];
   if (httpwin) {
-    String apireq = "win"; // reduce flash string usage
-    apireq += F("&IN&"); // internal call
+    if (currentPlaylist && presetToApply && fdo["win"].as<String>().indexOf(F("NP")) < 0) unloadPlaylist(); // presetToApply>0  means we are not called from playlist; #5703
+    String apireq = "win"; apireq += '&'; // reduce RAM string usage
     apireq += httpwin;
-    handleSet(nullptr, apireq, false); // may call applyPreset() via PL=
-    setValuesFromFirstSelectedSeg(); // fills legacy values
-    changePreset = true;
+    handleSet(nullptr, apireq, false);    // may call applyPreset() via PL=
+    setValuesFromFirstSelectedSeg();      // fills legacy values
   } else {
+    if (currentPlaylist && presetToApply && fdo[F("np")].isNull()) unloadPlaylist(); // applying a preset unloads the playlist if not called from playlist (#3827 & #5703)
+    // remove load request for presets to prevent recursive crash, except if:
+    // - called by button preset which contains preset cycling string "1~5~"
+    // - or boot preset (i.e. with preset chaining like {"lor":2,"udpn":{"send":true},"MultiRelay":{"relay":1,"on":true},"ps":"1~5r"})
+    // for boot preset call mode is modified in deserializeState() to prevent recursion
+    bool removePS = !(tmpMode == CALL_MODE_BUTTON_PRESET && fdo["ps"].is<const char *>() && strchr(fdo["ps"].as<const char *>(),'~') != strrchr(fdo["ps"].as<const char *>(),'~'));
+    removePS = removePS && tmpMode != CALL_MODE_INIT;
+    if (removePS) fdo.remove("ps");
     if (!fdo["seg"].isNull() || !fdo["on"].isNull() || !fdo["bri"].isNull() || !fdo["nl"].isNull() || !fdo["ps"].isNull() || !fdo[F("playlist")].isNull()) changePreset = true;
-    if (!(tmpMode == CALL_MODE_BUTTON_PRESET && fdo["ps"].is<const char *>() && strchr(fdo["ps"].as<const char *>(),'~') != strrchr(fdo["ps"].as<const char *>(),'~')))
-      fdo.remove("ps"); // remove load request for presets to prevent recursive crash (if not called by button and contains preset cycling string "1~5~")
     deserializeState(fdo, CALL_MODE_NO_NOTIFY, tmpPreset); // may change presetToApply by calling applyPreset()
   }
   if (!errorFlag && tmpPreset < 255 && changePreset) currentPreset = tmpPreset;
+  if (tmpMode != CALL_MODE_NO_NOTIFY && tmpMode != CALL_MODE_NOTIFICATION && tmpMode != CALL_MODE_INIT) notify(tmpMode);  // send actual notifications
 
   #if defined(ARDUINO_ARCH_ESP32)
   //Aircoookie recommended not to delete buffer
   if (tmpPreset==255 && tmpRAMbuffer!=nullptr) {
-    p_free(tmpRAMbuffer);
+    d_free(tmpRAMbuffer);
     tmpRAMbuffer = nullptr;
   }
   #endif
 
   releaseJSONBufferLock();
-  if (changePreset) notify(tmpMode); // force UDP notification
-  stateUpdated(tmpMode);  // was colorUpdated() if anything breaks
-  updateInterfaces(tmpMode);
+  return true;
 }
 
-//called from handleSet(PS=) [network callback (sObj is empty), IR (irrational), deserializeState, UDP] and deserializeState() [network callback (filedoc!=nullptr)]
+//called from handleSet(PS=) [network callback (sObj is empty)], IR (irrational) [loop context] and deserializeState() [network callback]
 void savePreset(byte index, const char* pname, JsonObject sObj)
 {
-  if (!saveName) saveName = static_cast<char*>(p_malloc(33));
-  if (!quickLoad) quickLoad = static_cast<char*>(p_malloc(9));
+  if (!saveName) saveName = static_cast<char*>(d_malloc(33));
+  if (!quickLoad) quickLoad = static_cast<char*>(d_malloc(9));
   if (!saveName || !quickLoad) return;
 
   if (index == 0 || (index > 250 && index < 255)) return;
@@ -242,9 +242,9 @@ void savePreset(byte index, const char* pname, JsonObject sObj)
     doSerializeConfig = true;
   }
 
-  if (sObj.size()==0 || sObj["o"].isNull()) { // no "o" means not a playlist or custom API call, saving of state is async (not immediately)
-    includeBri   = sObj["ib"].as<bool>() || sObj.size()==0 || index==255; // temporary preset needs brightness
-    segBounds    = sObj["sb"].as<bool>() || sObj.size()==0 || index==255; // temporary preset needs bounds
+  if (sObj.size() == 0 || sObj["o"].isNull()) { // no "o" means not a playlist or custom API call, saving of state is async (not immediately)
+    includeBri   = sObj["ib"].as<bool>() || sObj.size() == 0 || index==255; // temporary preset needs brightness
+    segBounds    = sObj["sb"].as<bool>() || sObj.size() == 0 || index==255; // temporary preset needs bounds
     selectedOnly = sObj[F("sc")].as<bool>();
     saveLedmap   = sObj[F("ledmap")] | -1;
   } else {
@@ -259,13 +259,16 @@ void savePreset(byte index, const char* pname, JsonObject sObj)
         sObj.remove(F("error"));
         sObj.remove(F("psave"));
         if (sObj["n"].isNull()) sObj["n"] = saveName;
+        strip.suspend().waitForIt();
         initPresetsFile(); // just in case if someone deleted presets.json using /edit
         writeObjectToFileUsingId(getPresetsFileName(), index, pDoc);
         presetsModifiedTime = toki.second(); //unix time
         updateFSInfo();
+        strip.resume();
+        currentPreset = index; // set current preset to the one just saved
       }
-      p_free(saveName);
-      p_free(quickLoad);
+      d_free(saveName);
+      d_free(quickLoad);
       saveName = nullptr;
       quickLoad = nullptr;
     } else {
@@ -279,7 +282,9 @@ void savePreset(byte index, const char* pname, JsonObject sObj)
 
 void deletePreset(byte index) {
   StaticJsonDocument<24> empty;
+  strip.suspend().waitForIt();
   writeObjectToFileUsingId(getPresetsFileName(), index, &empty);
   presetsModifiedTime = toki.second(); //unix time
   updateFSInfo();
+  strip.resume();
 }
