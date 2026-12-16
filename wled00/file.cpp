@@ -13,16 +13,6 @@
   #define DEBUGFS_PRINTF_P(x...)
 #endif
 
-#ifdef WLED_DEBUG_FS
-  #define DEBUGFS_PRINT(x) DEBUGOUT.print(x)
-  #define DEBUGFS_PRINTLN(x) DEBUGOUT.println(x)
-  #define DEBUGFS_PRINTF(x...) DEBUGOUT.printf(x)
-#else
-  #define DEBUGFS_PRINT(x)
-  #define DEBUGFS_PRINTLN(x)
-  #define DEBUGFS_PRINTF(x...)
-#endif
-
 /*
  * Utility for SPIFFS filesystem
  */

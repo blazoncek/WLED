@@ -332,13 +332,6 @@ void *allocate_buffer(size_t size, uint32_t type);
 #if defined(BOARD_HAS_PSRAM) && (defined(CONFIG_IDF_TARGET_ESP32S2) || defined(CONFIG_IDF_TARGET_ESP32S3))
 void preload_psram_buffer(void* psram_buf, size_t buf_size);
 #endif
-#define BFRALLOC_NOBYTEACCESS    (1 << 0) // ESP32 has 32bit accessible DRAM (usually ~50kB free) that must not be byte-accessed
-#define BFRALLOC_PREFER_DRAM     (1 << 1) // prefer DRAM over PSRAM
-#define BFRALLOC_ENFORCE_DRAM    (1 << 2) // use DRAM only, no PSRAM
-#define BFRALLOC_PREFER_PSRAM    (1 << 3) // prefer PSRAM over DRAM
-#define BFRALLOC_ENFORCE_PSRAM   (1 << 4) // use PSRAM if available, otherwise fall back to DRAM
-#define BFRALLOC_CLEAR           (1 << 5) // clear allocated buffer after allocation
-void *allocate_buffer(size_t size, uint32_t type);
 
 // RAII guard class for the JSON Buffer lock
 // Modeled after std::lock_guard

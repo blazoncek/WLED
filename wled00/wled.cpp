@@ -1081,12 +1081,6 @@ ESP-NOW  inited in AP mode (channel: 6/1).
       forceReconnect = true;
       return;
     }
-    if (wifiConfigured && isSTAmode && wifiState == WL_NO_SSID_AVAIL && now - lastReconnectAttempt > 600000) {
-      // last wifi scan was unssucessful and wifi is unavailable for 10 minutes, try to reconnect
-      findWiFi(true);
-      forceReconnect = true;
-      return;
-    }
   } else {
     //#ifdef ESP8266
     //int apClients = wifi_softap_get_station_num();

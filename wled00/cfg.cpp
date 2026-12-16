@@ -485,16 +485,6 @@ bool deserializeConfig(JsonObject doc, bool fromFS) {
         }
         buttons.emplace_back(defPins[s], type); // add button to vector
       }
-      if (disablePullUp) {
-        pinMode(defPins[s], INPUT);
-      } else {
-        #ifdef ESP32
-        pinMode(defPins[s], type==BTN_TYPE_PUSH_ACT_HIGH ? INPUT_PULLDOWN : INPUT_PULLUP);
-        #else
-        pinMode(defPins[s], INPUT_PULLUP);
-        #endif
-      }
-      buttons.emplace_back(defPins[s], type); // add button to vector
     }
     if (buttons.empty()) buttons.emplace_back(-1, BTN_TYPE_NONE); // add disabled button to vector (so we have at least one button)
   }

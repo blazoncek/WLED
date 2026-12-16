@@ -559,7 +559,6 @@ void Segment::setGeometry(uint16_t i1, uint16_t i2, uint8_t grp, uint8_t spc, ui
   #endif
     (grouping == grp && spacing == spc && m12 == map1D2D && ofs == offset);
 
-  DEBUGFX_PRINTF_P(PSTR("Geometry: (%d,%d -> %d,%d) [%d,%d] ofs:%d m:%d\n"), (int)i1, (int)i2, (int)i1Y, (int)i2Y, (int)grp, (int)spc, (int)ofs, (int)m12);
   if (boundsUnchanged) return;
 
   DEBUGFX_PRINTF_P(PSTR("Geometry: (%d,%d -> %d,%d) [%d,%d] ofs:%d m:%d\n"), (int)i1, (int)i2, (int)i1Y, (int)i2Y, (int)grp, (int)spc, (int)ofs, (int)m12);
@@ -606,7 +605,6 @@ void Segment::setGeometry(uint16_t i1, uint16_t i2, uint8_t grp, uint8_t spc, ui
       // no reset
       return;
     }
-
   }
 }
 
@@ -1354,13 +1352,6 @@ CRGBA Segment::color_from_palette(uint16_t i, bool mapping, bool moving, uint8_t
 // WS2812FX class implementation
 ///////////////////////////////////////////////////////////////////////////////
 
-//scales the brightness with the briMultiplier factor
-static uint8_t scaledBri(uint8_t in) {
-  unsigned val = ((unsigned)in*briMultiplier)/100;
-  if (val > 255) val = 255;
-  return val;
-}
-
 //do not call this method from system context (network callback)
 void WS2812FX::finalizeInit() {
   //reset segment runtimes
@@ -1432,7 +1423,7 @@ void WS2812FX::finalizeInit() {
     if (busEnd > _length) _length = busEnd;
     // This must be done after all buses have been created, as some kinds (parallel I2S) interact
     bus->begin();
-    bus->setBrightness(scaledBri(bri));
+    bus->setBrightness(bri);
   }
 
   // if no valid bus was added, add a dummy one

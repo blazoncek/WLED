@@ -417,7 +417,7 @@ typedef enum mapping1D2D {
 
 class WS2812FX;
 
-// segment, 80 bytes
+// segment, 76 bytes
 class Segment {
   public:
     // duplicate segment parameters as a named structure for external use (JSON, etc.)
@@ -619,6 +619,7 @@ class Segment {
     static uint16_t maxWidth, maxHeight;  // these define matrix width & height (max. segment dimensions)
 
   private:
+
     uint16_t _dataLen;                // size of FX data buffer (in bytes, max 64k)
     uint8_t  _default_palette;        // palette number that gets assigned to pal0
     union {
@@ -907,7 +908,6 @@ class WS2812FX {
       milliAmpsAvg(0),
       // true private variables
       _pixels(nullptr),
-      _pixelCCT(nullptr),
       _suspend(false),
       _brightness(DEFAULT_BRIGHTNESS),
       _length(DEFAULT_LED_COUNT),
@@ -938,7 +938,6 @@ class WS2812FX {
 
     ~WS2812FX() {
       d_free(_pixels);
-      d_free(_pixelCCT); // just in case
       d_free(customMappingTable);
       _mode.clear();
       _modeData.clear();
@@ -1102,7 +1101,6 @@ class WS2812FX {
 
   private:
     uint32_t *_pixels;
-    uint8_t  *_pixelCCT;
     std::vector<Segment> _segments;
 
     volatile bool _suspend;

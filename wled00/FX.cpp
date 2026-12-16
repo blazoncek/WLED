@@ -6151,34 +6151,6 @@ uint16_t mode_2Dscrollingtext(void) {
     SEGMENT.drawCharacter(text[i], xoffset, yoffset, letterWidth, letterHeight, col1, col2, rotate, fade<<3);
   }
 
-  // apply fading to sides (available only on segments without white channel)
-  if (!SEGMENT.hasWhite()) {
-    int offset = fade * cols / 64;
-    for (int x = 0; x < offset; x++) {
-      uint8_t opacity = map(x, 0, offset, 0, 255);
-      for (int y = 0; y < rows; y++) {
-        SEGMENT.setPixelColorXY(x,        y, SEGMENT.getPixelColorXY(x,        y).setOpacity(opacity));
-        SEGMENT.setPixelColorXY(cols-x-1, y, SEGMENT.getPixelColorXY(cols-x-1, y).setOpacity(opacity));
-      }
-    }
-    // or we can fade only one side
-    /*
-    if (fade > 16) { // fade out right half
-      int offset = cols * (48 - fade) / 32 + 1;
-      for (int x = offset; x < cols; x++) {
-        uint8_t opacity = map(x, offset, cols-1, 255, 0);
-        for (int y = 0; y < rows; y++) SEGMENT.setPixelColorXY(x, y, SEGMENT.getPixelColorXY(x, y).setOpacity(opacity));
-      }
-    } else if (fade < 16) { // fade out left half
-      int offset = (16 - fade) * cols / 32;
-      for (int x = 0; x < offset; x++) {
-        uint8_t opacity = map(x, 0, offset, 0, 255);
-        for (int y = 0; y < rows; y++) SEGMENT.setPixelColorXY(x, y, SEGMENT.getPixelColorXY(x, y).setOpacity(opacity));
-      }
-    }
-    */
-  }
-
   return FRAMETIME;
 }
 static const char _data_FX_MODE_2DSCROLLTEXT[] PROGMEM = "Scrolling Text@!,Y Offset,Trail,Font size,Fade,Gradient,Rotate,Reverse;!,!,Gradient;!;2;ix=128,c1=0,c3=0,rev=0,mi=0,rY=0,mY=0";
@@ -6325,10 +6297,6 @@ uint16_t mode_2Ddistortionwaves() {
       }
     }
   }
-
-  // palette mode and not filling: smear-blur to cover up palette wrapping artefacts
-  if(!SEGMENT.check1 && SEGMENT.palette)
-    SEGMENT.blur(200, true);
 
   return FRAMETIME;
 }

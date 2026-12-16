@@ -612,7 +612,6 @@ static void decodeIRJson(uint32_t code)
         jsonCmdObj["seg"] = seg;                                  // replace array with object
       }
       deserializeState(jsonCmdObj, CALL_MODE_BUTTON_PRESET);      // **will call stateUpdated() with correct CALL_MODE**
-      stateUpdated(CALL_MODE_BUTTON_PRESET);
     } else {
       uint8_t psave = jsonCmdObj[F("psave")].as<int>();
       char pname[33];

@@ -605,6 +605,7 @@ bool MultiRelay::handleButton(uint8_t b) {
     }
 
     if (buttons[b].longPressed == buttons[b].pressedBefore) return handled;
+
     if (now - buttons[b].pressedTime > WLED_DEBOUNCE_THRESHOLD) { //fire edge event only after 50ms without change (debounce)
       for (int i=0; i<MULTI_RELAY_MAX_RELAYS; i++) {
         if (_relay[i].button == b) {

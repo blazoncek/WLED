@@ -967,7 +967,7 @@ function populateSegments(s)
 	tooltip("#Segments");
 }
 
-function populateEffects(effects)
+function populateEffects()
 {
 	var html = "";
 
@@ -1013,7 +1013,7 @@ function populateEffects(effects)
 	gId('fxlist').innerHTML=html;
 }
 
-function populatePalettes(lJson)
+function populatePalettes()
 {
 	lJson.shift(); // temporary remove default
 	lJson.sort((a,b) => (a[1]).localeCompare(b[1]));
@@ -3042,7 +3042,6 @@ function filterFocus(e) {
 		// compute sticky top (with delay for transition)
 		if (!h) setTimeout(() => {
 			sCol('--sti', (sti+f.offsetHeight) + "px"); // has an unpleasant consequence on palette offset
-			//console.log(sti + " -> " + (sti+f.offsetHeight));
 		}, 255);
 		f.classList.remove('fade');	// immediately show (still has transition)
 	}
@@ -3053,7 +3052,6 @@ function filterFocus(e) {
 			if (!c) {
 				// compute sticky top
 				sCol('--sti', (sti-h) + "px"); // has an unpleasant consequence on palette offset
-				//console.log(sti + " -> " + (sti-h));
 				f.classList.add('fade');
 			}
 		}, 255);	// wait with hiding

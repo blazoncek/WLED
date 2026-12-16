@@ -218,6 +218,7 @@
   window.addEventListener('resize', chkW);
 
   gBox.addEventListener("click", clikOnGradient);
+
   //Sets start and stop, mandatory
   addC(0);
   addC(255);
@@ -266,6 +267,7 @@
     colorMarker.setAttribute("data-offset", mOffs);
     colorMarker.addEventListener('click', stopFurtherProp); //Added to prevent the gradient click to fire when covered by a marker
     colorMarker.style.left = `${Math.round((gLen / 256) * truePos)+mOffs}px`;
+
     const colorPicker = cE('input');
     colorPicker.type = 'color';
     colorPicker.value = thisColor;
@@ -385,6 +387,7 @@
       posNew = mousePos - clientX;
       mousePos = clientX;
       mousePosInGradient = mousePos - (minX + 1)
+
       truePos = Math.round((mousePosInGradient/gLen)*256);
       oldTruePos = elmnt.getAttribute("data-truepos");
       // set the element's new position if new position within min/max limits:

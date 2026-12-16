@@ -26,13 +26,9 @@
 #include "colors.h"
 #include "network.h"
 
-extern char hostName[];
 extern bool cctICused;
 extern uint32_t (*gamma32Func)(uint32_t);
 extern bool arlsDisableGammaCorrection;
-
-//network.cpp
-IPAddress resolveHostname(const String& hostname, bool useMDNS = false);
 
 //udp.cpp
 uint8_t realtimeBroadcast(uint8_t type, IPAddress client, uint16_t length, const byte *buffer, uint8_t bri=255, bool isRGBW=false);
@@ -47,9 +43,6 @@ extern "C" {
 #else
 #define d_calloc calloc
 #define d_free free
-extern "C" {
-  void *d_realloc(void *, size_t); // implement free + malloc to be consistent with ESP32
-}
 #endif
 
 //color mangling macros

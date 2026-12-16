@@ -1294,7 +1294,6 @@ class PolyBus {
       case I_32_I2_2805_5   : size = (size + 2*count) * (1+STEP_MULTIPLIER);     break; // 5 channels
       case I_32_I2_SM16825_5: size = (size + 2*count)*2 * (1+STEP_MULTIPLIER);   break; // 16 bit, 5 channels
       #endif
-      default               : size *= 2;                   break; // everything else uses 2 buffers
     #endif
       case I_HS_DOT_3       : // fallthrough (uses 4th byte for current control)
       case I_SS_DOT_3       : size += count;
