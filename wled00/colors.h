@@ -47,6 +47,37 @@ CRGBPalette16 generateRandomPalette();
 void loadCustomPalettes();
 void removeCustomPalette(size_t index);
 #define getPaletteCount() (FIXED_PALETTE_COUNT + customPalettes.size())
+#ifndef ESP8266
+[[gnu::hot]] CRGBA ColorFromPaletteWLED(const CRGBPalette256 &pal, uint8_t index, uint8_t brightness = (uint8_t)255U, TBlendType blendType = LINEARBLEND);
+void upscalePalette(const struct CRGBPalette16& srcpal16, struct CRGBPalette256& destpal256);
+CRGBPalette16 downscalePalette(const CRGBPalette256 &src);
+// templated 1:1 copy of FastLED's nblendPaletteTowardPalette (to prevent linking of colorutils)
+template <class T>
+void _nblendPaletteTowardPalette(T& current, T& target, uint8_t maxChanges = sizeof(T)) {
+  uint8_t* p1;
+  uint8_t* p2;
+  uint8_t  changes = 0;
+
+  p1 = (uint8_t*)current.entries;
+  p2 = (uint8_t*)target.entries;
+
+  constexpr uint8_t totalChannels = sizeof(T);
+  for (uint8_t i = 0; i < totalChannels && changes < maxChanges; ++i) {
+    // if the values are equal, no changes are needed
+    if (p1[i] == p2[i]) { continue; }
+
+    // if the current value is less than the target, increase it by one
+    if (p1[i] < p2[i]) { ++p1[i]; ++changes; }
+
+    // if the current value is greater than the target,
+    // increase it by one (or two if it's still greater).
+    if (p1[i] > p2[i]) {
+      --p1[i]; ++changes;
+      if (p1[i] > p2[i]) { --p1[i]; }
+    }
+  }
+}
+#endif
 
 // color conversion functions
 inline __attribute__((always_inline)) uint32_t colorFromRgbw(byte* rgbw) { return RGBW32(rgbw[0], rgbw[1], rgbw[2], rgbw[3]); }

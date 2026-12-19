@@ -874,11 +874,15 @@ void serializeInfo(JsonObject root)
   root["ip"] = (char *)(WLED_CONNECTED ? Network.localIP().toString().c_str() : ""); // force string copy (via char *)
 }
 
-static void setPaletteColors(JsonArray json, CRGBPalette16 palette)
+static void setPaletteColors(JsonArray json, const CRGBPaletteD &palette)
 {
     for (int i = 0; i < 16; i++) {
       JsonArray colors =  json.createNestedArray();
-      CRGBA color(palette[i]);
+      #ifdef ESP8266
+      CRGB color(palette[i]);
+      #else
+      CRGB color(palette[i*17]);
+      #endif
       colors.add(i<<4);
       colors.add(color.red);
       colors.add(color.green);
@@ -916,7 +920,7 @@ static void setPaletteColors(JsonArray json, byte* tcp)
 */
 void serializePalettes(JsonObject root, int page)
 {
-  CRGBPalette16 tmpPalette;
+  CRGBPaletteD tmpPalette;
   #ifdef ESP8266
   constexpr int itemPerPage = 5;
   #else

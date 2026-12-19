@@ -882,7 +882,7 @@ void /*__attribute__((optimize("O2")))*/ Segment::drawLine(uint16_t x0, uint16_t
   }
 
   // if c1 and c2 are transparent black consider them undefined and use selected palette instead
-  const CRGBPalette16 &colGrad = (c1 == CRGBA(0,0,0,0) && c2 == c1) ? Segment::getCurrentPalette() : CRGBPalette16(CRGB(c1), CRGB(c2));
+  const CRGBPaletteD &colGrad = (c1 == CRGBA(0,0,0,0) && c2 == c1) ? Segment::_currentPalette : CRGBPaletteD(CRGB(c1), CRGB(c2));
   const int lLen  = sqrt32_bw((dx*dx + dy*dy) * 100); // line length; times10
 
   if (soft) {
@@ -968,7 +968,7 @@ void Segment::drawCharacter(unsigned char chr, int16_t x, int16_t y, uint8_t w, 
   void (Segment::*setPixelXY)(unsigned, unsigned, const CRGBA&) const = pixels ? &Segment::setPixelColorXYRaw : &Segment::setStripPixelColorXY;
 
   // if c1 and c2 are transparent black consider them undefined and use selected palette instead
-  const CRGBPalette16 &grad = (c1 == CRGBA(0,0,0,0) && c2 == c1) ? Segment::getCurrentPalette() : CRGBPalette16(CRGB(c1), CRGB(c2));
+  const CRGBPaletteD &grad = (c1 == CRGBA(0,0,0,0) && c2 == c1) ? Segment::_currentPalette : CRGBPaletteD(CRGB(c1), CRGB(c2));
 
   for (int i = 0; i<h; i++) { // character height
     uint8_t bits = 0;

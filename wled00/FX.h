@@ -100,6 +100,12 @@ extern byte realtimeMode;           // used in getMappedPixelIndex()
   #endif
 #endif
 
+#ifdef ESP8266
+  #define CRGBPaletteD CRGBPalette16
+#else
+  #define CRGBPaletteD CRGBPalette256
+#endif
+
 /* How much data bytes all segments combined may allocate */
 #define MAX_SEGMENT_DATA  ((MAX_NUM_SEGMENTS)*(FAIR_DATA_PER_SEG))
 
@@ -110,6 +116,11 @@ extern byte realtimeMode;           // used in getMappedPixelIndex()
 #define SEGENV           (*strip._currentSegment)
 #define SEGCOLOR(x)      Segment::getCurrentColor(x)
 #define SEGPALETTE       Segment::getCurrentPalette()
+#ifdef ESP8266
+#define SEGPALETTE16     SEGPALETTE
+#else
+#define SEGPALETTE16     downscalePalette(Segment::getCurrentPalette())
+#endif
 #define SEGLEN           Segment::vLength()
 #define SEG_W            Segment::vWidth()
 #define SEG_H            Segment::vHeight()
@@ -637,7 +648,7 @@ class Segment {
     static unsigned      _vLength;            // 1D dimension used for current effect
     static unsigned      _vWidth, _vHeight;   // 2D dimensions used for current effect
     static CRGBA         _currentColors[NUM_COLORS]; // colors used for current effect (faster access from effect functions)
-    static CRGBPalette16 _currentPalette;     // palette used for current effect (includes transition, used in color_from_palette())
+    static CRGBPaletteD  _currentPalette;     // palette used for current effect (includes transition, used in color_from_palette())
     static CRGBPalette16 _randomPalette;      // actual random palette
     static CRGBPalette16 _newRandomPalette;   // target random palette
     static uint16_t      _lastPaletteChange;  // last random palette change time (in seconds)
@@ -749,8 +760,8 @@ class Segment {
     inline static unsigned vWidth()                        { return Segment::_vWidth; }
     inline static unsigned vHeight()                       { return Segment::_vHeight; }
     inline static CRGBA getCurrentColor(unsigned i)        { return Segment::_currentColors[i<NUM_COLORS?i:0];}
-    inline static const CRGBPalette16 &getCurrentPalette() { return Segment::_currentPalette; }
-    CRGBPalette16 &loadPalette(CRGBPalette16 &tgt, uint8_t pal);  // required public for populating palette previews in JSON
+    inline static const CRGBPaletteD &getCurrentPalette()  { return Segment::_currentPalette; }
+    CRGBPaletteD &loadPalette(CRGBPaletteD &tgt, uint8_t pal);  // required public for populating palette previews in JSON
 
     inline void setDrawDimensions() const { Segment::_vWidth = virtualWidth(); Segment::_vHeight = virtualHeight(); Segment::_vLength = virtualLength(); }
 

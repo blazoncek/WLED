@@ -3685,9 +3685,9 @@ uint16_t mode_pacifica()
       0x000E39, 0x001040, 0x001450, 0x001860, 0x001C70, 0x002080, 0x1040BF, 0x2060FF };
 
   if (SEGMENT.palette) {
-    pacifica_palette_1 = SEGPALETTE;
-    pacifica_palette_2 = SEGPALETTE;
-    pacifica_palette_3 = SEGPALETTE;
+    pacifica_palette_1 = SEGPALETTE16;
+    pacifica_palette_2 = SEGPALETTE16;
+    pacifica_palette_3 = SEGPALETTE16;
   }
 
   // Increment the four "color index start" counters, one for each wave layer.
@@ -3850,7 +3850,7 @@ uint16_t mode_noisepal(void) {                                    // Slow noise 
 
   CRGBPalette16* palettes = reinterpret_cast<CRGBPalette16*>(SEGENV.data);
 
-  if (SEGENV.call == 0) palettes[0] = SEGMENT.palette > 0 ? SEGPALETTE : generateRandomPalette();
+  if (SEGENV.call == 0) palettes[0] = SEGMENT.palette > 0 ? SEGPALETTE16 : generateRandomPalette();
 
   unsigned changePaletteMs = 4000 + SEGMENT.speed *10; //between 4 - 6.5sec
   if (strip.now - SEGENV.step > changePaletteMs)
@@ -4838,7 +4838,7 @@ uint16_t mode_2Dfirenoise(void) {               // firenoise2d. By Andrew Tuline
   unsigned yscale = SEGMENT.speed*8;
   unsigned indexx = 0;
 
-  CRGBPalette16 pal = SEGMENT.check1 ? SEGPALETTE : CRGBPalette16(CRGB::Black,     CRGB::Black,      CRGB::Black,  CRGB::Black,
+  CRGBPalette16 pal = SEGMENT.check1 ? SEGPALETTE16 : CRGBPalette16(CRGB::Black,     CRGB::Black,      CRGB::Black,  CRGB::Black,
                                                                   CRGB::Red,       CRGB::Red,        CRGB::Red,    CRGB::DarkOrange,
                                                                   CRGB::DarkOrange,CRGB::DarkOrange, CRGB::Orange, CRGB::Orange,
                                                                   CRGB::Yellow,    CRGB::Orange,     CRGB::Yellow, CRGB::Yellow);
@@ -5422,7 +5422,7 @@ uint16_t mode_2DPolarLights(void) {
     for (int y = 0; y < rows; y++) {
       SEGENV.step++;
       SEGMENT.setPixelColorXY(x, y,
-        ColorFromPaletteWLED(SEGMENT.palette ? SEGPALETTE : auroraPalette,
+        ColorFromPaletteWLED(SEGMENT.palette ? SEGPALETTE16 : auroraPalette,
           qsub8(inoise8((SEGENV.step%2) + x * _scale, y * 16 + SEGENV.step % 16, SEGENV.step / _speed), fabsf((float)rows / 2.0f - (float)y) * adjustHeight)
         ).setOpacity(o)
       );
@@ -6900,7 +6900,6 @@ uint16_t mode_2Dflow() {
       } else {
         bri = scale8(bri * 2, bri * 2);
       }
-      //CRGBA color = ColorFromPalette(SEGPALETTE, index, bri, LINEARBLEND_NOWRAP);      
       CRGBA color = SEGMENT.color_from_palette(index, false, PALETTE_FIXED, 0, bri);      
       SEGMENT.setPixelColorXY(i, j, color);
     }

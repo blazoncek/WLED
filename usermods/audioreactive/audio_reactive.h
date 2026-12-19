@@ -67,7 +67,7 @@
   #define PLOT_PRINTF(x...)
 #endif
 
-#define MAX_PALETTES 3
+#define MAX_AR_PALETTES 3
 #define NUM_GEQ_CHANNELS 16                     // number of frequency channels. Don't change !!
 
 class AudioReactive;                            // forward declaration
@@ -3549,9 +3549,11 @@ void AudioReactive::appendPalettes() {
   if (!addPalettes || !enabled) return;
   paletteStart = customPalettes.size();
   DEBUGSR_PRINTLN(F("Adding audio palettes."));
-  for (int i=0; i<MAX_PALETTES; i++)
+  for (int i = 0; i < MAX_AR_PALETTES; i++)
     if (customPalettes.size() < WLED_MAX_CUSTOM_PALETTES) {
-      customPalettes.push_back(CRGBPalette16(CRGB(BLACK)));
+      std::array<byte, 72> tcp; //support gradient palettes with up to 18 entries [i, r, g, b]
+      tcp.fill(0); tcp[4] = 255;
+      customPalettes.push_back(tcp);
     } else break;
 }
 
@@ -3583,9 +3585,8 @@ CRGBA AudioReactive::getCRGBForBand(int x, int pal) {
 
 void AudioReactive::fillAudioPalettes() {
   if (!addPalettes || !enabled) return;
-  for (int pal = paletteStart; pal < MAX_PALETTES + paletteStart && pal < WLED_MAX_CUSTOM_PALETTES; pal++) {
-    uint8_t tcp[16];  // Needs to be 4 times however many colors are being used.
-                      // 3 colors = 12, 4 colors = 16, etc.
+  std::array<byte, 72> tcp; //support gradient palettes with up to 18 entries [i, r, g, b]
+  for (int pal = paletteStart; pal < MAX_AR_PALETTES + paletteStart && pal < WLED_MAX_CUSTOM_PALETTES; pal++) {
     tcp[0] = 0;  // anchor of first color - must be zero
     tcp[1] = 0;
     tcp[2] = 0;
@@ -3609,7 +3610,7 @@ void AudioReactive::fillAudioPalettes() {
     tcp[14] = rgb.g;
     tcp[15] = rgb.b;
 
-    customPalettes[pal].loadDynamicGradientPalette(tcp);
+    memcpy(&(customPalettes[pal]), tcp.data(), tcp.size());
   }
 }
 
@@ -3674,3 +3675,6 @@ const char AudioReactive::_addPalettes[]       PROGMEM = "add-palettes";
 const char AudioReactive::_soundSim[]          PROGMEM = "sound-sim";
 const char AudioReactive::UDP_SYNC_HEADER[]    PROGMEM = "00002"; // new sync header version, as format no longer compatible with previous structure
 const char AudioReactive::UDP_SYNC_HEADER_v1[] PROGMEM = "00001"; // old sync header version - need to add backwards-compatibility feature
+
+#undef MAX_AR_PALETTES
+#undef NUM_GEQ_CHANNELS

@@ -367,14 +367,14 @@ const uint8_t Blue_Cyan_Yellow_gp[] PROGMEM = {
   255, 255, 255,   0};
 
 //Custom palette by Aircoookie
-const byte Orange_Teal_gp[] PROGMEM = {
+const uint8_t Orange_Teal_gp[] PROGMEM = {
     0,   0, 150,  92,
    55,   0, 150,  92,
   200, 255,  72,   0,
   255, 255,  72,   0};
 
 //Custom palette by Aircoookie
-const byte Tiamat_gp[] PROGMEM = {
+const uint8_t Tiamat_gp[] PROGMEM = {
     0,   1,  2, 14, //gc
    33,   2,  5, 35, //gc from 47, 61,126
   100,  13,135, 92, //gc from 88,242,247
@@ -388,7 +388,7 @@ const byte Tiamat_gp[] PROGMEM = {
   255, 255,249,255};
 
 //Custom palette by Aircoookie
-const byte April_Night_gp[] PROGMEM = {
+const uint8_t April_Night_gp[] PROGMEM = {
     0,   1,  5, 45, //deep blue
    10,   1,  5, 45,
    25,   5,169,175, //light blue
@@ -407,7 +407,7 @@ const byte April_Night_gp[] PROGMEM = {
   244,   1,  5, 45,
   255,   1,  5, 45};
 
-const byte Orangery_gp[] PROGMEM = {
+const uint8_t Orangery_gp[] PROGMEM = {
     0, 255, 95, 23,
    30, 255, 82,  0,
    60, 223, 13,  8,
@@ -419,7 +419,7 @@ const byte Orangery_gp[] PROGMEM = {
   255, 213, 37,  4};
 
 //inspired by Mark Kriegsman https://gist.github.com/kriegsman/756ea6dcae8e30845b5a
-const byte C9_gp[] PROGMEM = {
+const uint8_t C9_gp[] PROGMEM = {
     0, 184,  4,  0, //red
    60, 184,  4,  0,
    65, 144, 44,  2, //amber
@@ -429,14 +429,14 @@ const byte C9_gp[] PROGMEM = {
   195,   7,  7, 88, //blue
   255,   7,  7, 88};
 
-const byte Sakura_gp[] PROGMEM = {
+const uint8_t Sakura_gp[] PROGMEM = {
     0, 196, 19, 10,
    65, 255, 69, 45,
   130, 223, 45, 72,
   195, 255, 82,103,
   255, 223, 13, 17};
 
-const byte Aurora_gp[] PROGMEM = {
+const uint8_t Aurora_gp[] PROGMEM = {
     0,   1,  5, 45, //deep blue
    64,   0,200, 23,
   128,   0,255,  0, //green
@@ -444,7 +444,7 @@ const byte Aurora_gp[] PROGMEM = {
   200,   0,135,  7,
   255,   1,  5, 45};//deep blue
 
-const byte Atlantica_gp[] PROGMEM = {
+const uint8_t Atlantica_gp[] PROGMEM = {
     0,   0, 28,112, //#001C70
    50,  32, 96,255, //#2060FF
   100,   0,243, 45,
@@ -452,7 +452,7 @@ const byte Atlantica_gp[] PROGMEM = {
   200,  25,190, 95, //#19BE5F
   255,  40,170, 80};//#28AA50
 
-  const byte C9_2_gp[] PROGMEM = {
+  const uint8_t C9_2_gp[] PROGMEM = {
     0,   6, 126,   2, //green
    45,   6, 126,   2,
    46,   4,  30, 114, //blue
@@ -460,18 +460,18 @@ const byte Atlantica_gp[] PROGMEM = {
    91, 255,   5,   0, //red
   135, 255,   5,   0,
   136, 196,  57,   2, //amber
-  180, 196,  57,   2,
-  181, 137,  85,   2, //yellow
+  199, 196,  57,   2,
+  200, 137,  85,   2, //yellow
   255, 137,  85,   2};
 
   //C9, but brighter and with a less purple blue
-  const byte C9_new_gp[] PROGMEM = {
+  const uint8_t C9_new_gp[] PROGMEM = {
     0, 255,   5,   0, //red
    60, 255,   5,   0,
-   61, 224, 142,   2, //amber (start 61?)
-  120, 224, 142,   2,
-  121,   6, 126,   2, //green (start 126?)
-  180,   6, 126,   2,
+   61, 208, 142,   2, //amber (start 61?)
+  120, 208, 142,   2,
+  121,   6, 160,   2, //green (start 126?)
+  180,   6, 160,   2,
   181,   4,  30, 114, //blue (start 191?)
   255,   4,  30, 114};
 
@@ -653,13 +653,13 @@ const uint8_t candy2_gp[] PROGMEM = {
   211, 109, 102, 102,
   255,  20,  19,  13};
 
-const byte trafficlight_gp[] PROGMEM = {
+const uint8_t trafficlight_gp[] PROGMEM = {
     0,   0,   0, 0,   //black
    85,   0, 255, 0,   //green
   170, 255, 255, 0,   //yellow
   255, 255,   0, 0};  //red
 
-const byte Aurora2_gp[] PROGMEM = {
+const uint8_t Aurora2_gp[] PROGMEM = {
     0,  17, 177,  13,    //Greenish
    64, 121, 242,   5,    //Greenish
   128,  25, 173, 121,    //Turquoise
@@ -669,21 +669,21 @@ const byte Aurora2_gp[] PROGMEM = {
 // FastLed palettes, corrected with inverse gamma of 2.2 to match original looks
 
 // Party colors
-const TProgmemRGBPalette16 PartyColors_gc22 FL_PROGMEM = {
+const TProgmemRGBPalette16 PartyColors_gc22 PROGMEM = {
   0x9B00D5, 0xBD00B8, 0xDA0092, 0xF3005C,
   0xF45500, 0xDC8F00, 0xD5B400, 0xD5D500,
   0xD59B00, 0xEF6600, 0xF90044, 0xE10086,
   0xC400B0, 0xA300CF, 0x7600E8, 0x0032FC};
 
 // Rainbow colors
-const TProgmemRGBPalette16 RainbowColors_gc22 FL_PROGMEM = {
+const TProgmemRGBPalette16 RainbowColors_gc22 PROGMEM = {
   0xFF0000, 0xEB7000, 0xD59B00, 0xD5BA00,
   0xD5D500, 0x9CEB00, 0x00FF00, 0x00EB70,
   0x00D59B, 0x009CD4, 0x0000FF, 0x7000EB,
   0x9B00D5, 0xBA00BB, 0xD5009B, 0xEB0072};
 
 // Rainbow colors with alternatating stripes of black
-const TProgmemRGBPalette16 RainbowStripeColors_gc22 FL_PROGMEM = {
+const TProgmemRGBPalette16 RainbowStripeColors_gc22 PROGMEM = {
   0xFF0000, 0x000000, 0xD59B00, 0x000000,
   0xD5D500, 0x000000, 0x00FF00, 0x000000,
   0x00D59B, 0x000000, 0x0000FF, 0x000000,

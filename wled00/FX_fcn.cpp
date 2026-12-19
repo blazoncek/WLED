@@ -34,7 +34,7 @@ unsigned      Segment::_vLength           = 0;
 unsigned      Segment::_vWidth            = 0;
 unsigned      Segment::_vHeight           = 0;
 CRGBA         Segment::_currentColors[NUM_COLORS] = {{0,0,0},{0,0,0},{0,0,0}};
-CRGBPalette16 Segment::_currentPalette    = CRGBPalette16(CRGB::Black);
+CRGBPaletteD  Segment::_currentPalette    = CRGBPaletteD(CRGB::Black);
 CRGBPalette16 Segment::_randomPalette     = generateRandomPalette();  // was CRGBPalette16(DEFAULT_COLOR);
 CRGBPalette16 Segment::_newRandomPalette  = generateRandomPalette();  // was CRGBPalette16(DEFAULT_COLOR);
 uint16_t      Segment::_lastPaletteChange = 0; // in seconds; perhaps it should be per segment
@@ -276,7 +276,7 @@ void Segment::resetIfRequired() {
   reset = false;
 }
 
-CRGBPalette16 &Segment::loadPalette(CRGBPalette16 &targetPalette, uint8_t pal) {
+CRGBPaletteD &Segment::loadPalette(CRGBPaletteD &targetPalette, uint8_t pal) {
   // there is one randomy generated palette (1) followed by 4 palettes created from segment colors (2-5)
   // those are followed by 7 fastled palettes (6-12) and 59 gradient palettes (13-71)
   // then come the custom palettes (255,254,...) growing downwards from 255 (255 being 1st custom palette)
@@ -294,37 +294,38 @@ CRGBPalette16 &Segment::loadPalette(CRGBPalette16 &targetPalette, uint8_t pal) {
       break;
     case 2: {//primary color only
       CRGB prim = colors[0];
-      targetPalette = CRGBPalette16(prim);
+      targetPalette = CRGBPaletteD(prim);
       break;}
     case 3: {//primary + secondary
       CRGB prim = colors[0];
       CRGB sec  = colors[1];
-      targetPalette = CRGBPalette16(prim,prim,sec,sec);
+      targetPalette = CRGBPaletteD(prim,prim,sec,sec);
       break;}
     case 4: {//primary + secondary + tertiary
       CRGB prim = colors[0];
       CRGB sec  = colors[1];
       CRGB ter  = colors[2];
-      targetPalette = CRGBPalette16(ter,sec,prim);
+      targetPalette = CRGBPaletteD(ter,sec,prim);
       break;}
     case 5: {//primary + secondary (+tertiary if not off), more distinct
       CRGB prim = colors[0];
       CRGB sec  = colors[1];
       if (colors[2] != BLACK) {
         CRGB ter = colors[2];
-        targetPalette = CRGBPalette16(prim,prim,prim,prim,prim,sec,sec,sec,sec,sec,ter,ter,ter,ter,ter,prim);
+        targetPalette = CRGBPaletteD(prim,prim,prim,prim,prim,sec,sec,sec,sec,sec,ter,ter,ter,ter,ter,prim);
       } else {
-        targetPalette = CRGBPalette16(prim,prim,prim,prim,prim,prim,prim,prim,sec,sec,sec,sec,sec,sec,sec,sec);
+        targetPalette = CRGBPaletteD(prim,prim,prim,prim,prim,prim,prim,prim,sec,sec,sec,sec,sec,sec,sec,sec);
       }
       break;}
     default: //progmem palettes
-      if (pal > 255 - customPalettes.size()) {
-        targetPalette = customPalettes[255 - pal]; // we checked bounds above
-      } else if (pal < DYNAMIC_PALETTE_COUNT + FASTLED_PALETTE_COUNT) { // palette 6 - 12, fastled palettes
+      if (pal < DYNAMIC_PALETTE_COUNT + FASTLED_PALETTE_COUNT) { // palette 6 - 12, fastled palettes
         targetPalette = *fastledPalettes[pal - DYNAMIC_PALETTE_COUNT];
       } else {
         byte tcp[72];
-        memcpy_P(tcp, (byte*)pgm_read_dword(&(gGradientPalettes[pal - (DYNAMIC_PALETTE_COUNT + FASTLED_PALETTE_COUNT)])), sizeof(tcp));
+        if (pal > 255 - customPalettes.size())
+          memcpy(tcp, &(customPalettes[255 - pal]), sizeof(tcp));
+        else
+          memcpy_P(tcp, (byte*)pgm_read_dword(&(gGradientPalettes[pal - (DYNAMIC_PALETTE_COUNT + FASTLED_PALETTE_COUNT)])), sizeof(tcp));
         targetPalette.loadDynamicGradientPalette(tcp);
       }
       break;
@@ -409,7 +410,12 @@ void Segment::startTransition(uint16_t dur, bool segmentCopy) {
     _t->_bri = on ? opacity : 0;
     _t->_cct = cct;
     _t->_palette = palette;
+    #ifdef ESP8266
     loadPalette(_t->_palT, palette);
+    #else
+    CRGBPaletteD tmp;
+    _t->_palT = downscalePalette(loadPalette(tmp, palette));
+    #endif
     for (int i=0; i<NUM_COLORS; i++) _t->_colors[i] = colors[i];
     if (segmentCopy) _t->_oldSegment = new(std::nothrow) Segment(*this); // store/copy current segment settings
     if (_t->_oldSegment) {
@@ -476,8 +482,15 @@ void Segment::beginDraw(uint16_t prog) {
     // there are about 255 blend passes of 48 "blends" to completely blend two palettes (in _dur time)
     // minimum blend time is 100ms maximum is 65535ms
     unsigned noOfBlends = ((255U * prog) / 0xFFFFU) - _t->_prevPaletteBlends;
+    #ifdef ESP8266
     for (unsigned i = 0; i < noOfBlends; i++, _t->_prevPaletteBlends++) nblendPaletteTowardPalette(_t->_palT, Segment::_currentPalette, 48);
     Segment::_currentPalette = _t->_palT; // copy transitioning/temporary palette
+    #else
+    // convert palette since there is no blending function for CRGBPalette256
+    CRGBPalette16 tmp{downscalePalette(Segment::_currentPalette)};
+    for (unsigned i = 0; i < noOfBlends; i++, _t->_prevPaletteBlends++) nblendPaletteTowardPalette(_t->_palT, tmp, 48);
+    upscalePalette(_t->_palT, Segment::_currentPalette); // copy transitioning/temporary palette
+    #endif
   }
 }
 
@@ -1334,7 +1347,8 @@ CRGBA Segment::color_from_palette(uint16_t i, bool mapping, bool moving, uint8_t
     palcol = CRGBA(r, g, b);
   } else {
     // paletteBlend: 0 - wrap when moving, 1 - always wrap, 2 - never wrap, 3 - none (undefined/no interpolation of palette entries)
-    // ColorFromPalette interpolations are: NOBLEND, LINEARBLEND, LINEARBLEND_NOWRAP (shortens palette to 240 entries)
+    // ColorFromPalette (for CRGBPalette16) interpolations are: NOBLEND, LINEARBLEND, LINEARBLEND_NOWRAP, we use LINEARBLEND for wrapping palette
+    #ifdef ESP8266
     TBlendType blend = NOBLEND;
     switch (paletteBlend) {
       case 0: blend = moving ? LINEARBLEND : LINEARBLEND_NOWRAP; break;
@@ -1342,6 +1356,21 @@ CRGBA Segment::color_from_palette(uint16_t i, bool mapping, bool moving, uint8_t
       case 2: blend = LINEARBLEND_NOWRAP; break;
     }
     palcol = ColorFromPaletteWLED(_currentPalette, paletteIndex, pbri, blend);
+    #else
+    TBlendType blend = (moving && paletteBlend == 0) || paletteBlend == 1 ? LINEARBLEND : NOBLEND;
+    if (blend == LINEARBLEND) {
+      if (paletteIndex > 240) {
+        // we need wrapping -> create gradient for last 16 entries
+        CRGB tmp[16];
+        fill_gradient_RGB(tmp, 0, _currentPalette[255], 15, _currentPalette[0]);
+        palcol = tmp[paletteIndex - 240];
+      } else {
+        paletteIndex = (paletteIndex * 255) / 240;  // expand index to fit 256 entries in palette
+        palcol = ColorFromPaletteWLED(_currentPalette, paletteIndex, pbri, blend); // all 256 entries are pre-blended (if set so) and do not wrap
+      }
+    } else
+      palcol = ColorFromPaletteWLED(_currentPalette, paletteIndex, pbri, blend); // all 256 entries are pre-blended (if set so) and do not wrap
+    #endif
   }
   if (hasW) palcol.alpha = color.alpha; // preserve white channel
   return palcol;

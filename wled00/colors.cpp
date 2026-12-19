@@ -171,6 +171,80 @@ CRGBA __attribute__((optimize("O2"))) ColorFromPaletteWLED(const CRGBPalette16& 
   return CRGBA(red1, green1, blue1);
 }
 
+#ifndef ESP8266
+CRGBA __attribute__((optimize("O2"))) ColorFromPaletteWLED(const CRGBPalette256& pal, uint8_t index, uint8_t brightness, TBlendType blendType) {
+  const CRGB* entry = &(pal[0]) + index;
+  unsigned red1   = entry->r;
+  unsigned green1 = entry->g;
+  unsigned blue1  = entry->b;
+  if (brightness < 255) { // note: zero checking could be done to return black but that is hardly ever used so it is omitted
+    // actually color_fade(c1, brightness)
+    const uint32_t scale = brightness + 1; // adjust for rounding (bitshift)
+    red1   = (red1   * scale) >> 8;
+    green1 = (green1 * scale) >> 8;
+    blue1  = (blue1  * scale) >> 8;
+  }
+  return CRGBA(red1, green1, blue1);
+}
+
+/*
+// 1:1 copy of FastLED's fill _gradient_RGB (to prevent linking of colorutils)
+static void _fill_gradient_RGB(CRGB* leds, uint16_t startpos, CRGB startcolor, uint16_t endpos,   CRGB endcolor) {
+  // if the points are in the wrong order, straighten them
+  if( endpos < startpos ) {
+    uint16_t t = endpos;
+    CRGB tc = endcolor;
+    endcolor = startcolor;
+    endpos = startpos;
+    startpos = t;
+    startcolor = tc;
+  }
+
+  int16_t rdistance87;
+  int16_t gdistance87;
+  int16_t bdistance87;
+
+  rdistance87 = (endcolor.r - startcolor.r) << 7;
+  gdistance87 = (endcolor.g - startcolor.g) << 7;
+  bdistance87 = (endcolor.b - startcolor.b) << 7;
+
+  uint16_t pixeldistance = endpos - startpos;
+  int16_t divisor = pixeldistance ? pixeldistance : 1;
+
+  int16_t rdelta87 = rdistance87 / divisor;
+  int16_t gdelta87 = gdistance87 / divisor;
+  int16_t bdelta87 = bdistance87 / divisor;
+
+  rdelta87 *= 2;
+  gdelta87 *= 2;
+  bdelta87 *= 2;
+
+  uint16_t r88 = startcolor.r << 8;
+  uint16_t g88 = startcolor.g << 8;
+  uint16_t b88 = startcolor.b << 8;
+  for (uint16_t i = startpos; i <= endpos; ++i) {
+    leds[i] = CRGB( r88 >> 8, g88 >> 8, b88 >> 8);
+    r88 += rdelta87;
+    g88 += gdelta87;
+    b88 += bdelta87;
+  }
+}
+*/
+
+void upscalePalette(const struct CRGBPalette16& srcpal16, struct CRGBPalette256& destpal256) {
+  for (int i = 1; i < 16; ++i) {
+    fill_gradient_RGB((CRGB*)&destpal256, (i-1)*17, srcpal16[i-1], i*17, srcpal16[i]);
+  }
+}
+
+CRGBPalette16 downscalePalette(const CRGBPalette256 &src) {
+  CRGBPalette16 tgt;
+  constexpr uint8_t maxEntries = sizeof(CRGBPalette16) / sizeof(CRGB);
+  for (uint8_t i = 0; i < maxEntries; i++) tgt[i] = src[i * (maxEntries + 1)];
+  return tgt;
+}
+#endif
+
 //#pragma GCC optimize ("-O0")
 
 void setRandomColor(CRGBA &rgb)
@@ -294,8 +368,7 @@ static const char nameTemplate[] PROGMEM = "/palette%u.json";
 // JSON file contains JSON object with 1 key "palette" containing array of RGB entries
 // format: [index, red, green, blue, index, red, green, blue, ...] or [index, "RRGGBBhex", index, "RRGGBBhex", ...]
 void loadCustomPalettes() {
-  byte tcp[72]; //support gradient palettes with up to 18 entries
-  CRGBPalette16 targetPalette;
+  std::array<byte, 72> tcp; //support gradient palettes with up to 18 entries [i, r, g, b]
   customPalettes.clear(); // start fresh
 
   PSRAMDynamicJsonDocument doc(1536); // barely enough to fit 72 numbers
@@ -318,7 +391,8 @@ void loadCustomPalettes() {
       if (err == DeserializationError::Ok) {
         JsonArray pal = doc[F("palette")];
         if (!pal.isNull() && pal.size()>3) { // not an empty palette (at least 2 entries)
-          memset(tcp, 255, sizeof(tcp));
+          tcp.fill(255); tcp[0] = 0;  // all white palette (2 entries)
+          bool endMarker = false;
           if (pal[0].is<int>() && pal[1].is<const char *>()) {
             // we have an array of index & hex strings
             size_t palSize = MIN(pal.size(), 36);
@@ -328,8 +402,9 @@ void loadCustomPalettes() {
               if (colorFromHexString(rgb, pal[i+1].as<const char *>())) { // will catch non-string entires
                 tcp[ j ] = (uint8_t) pal[ i ].as<int>(); // index
                 for (size_t c=0; c<3; c++) tcp[j+1+c] = rgb[2-c]; // only use RGB component (CRGBA has b in [0] - reverse order)
-                DEBUG_PRINTF_P(PSTR("%2u -> %3d [%3d,%3d,%3d]\n"), i, int(tcp[j]), int(tcp[j+1]), int(tcp[j+2]), int(tcp[j+3]));
+                DEBUG_PRINTF_P(PSTR("%2u -> %3d [%3d,%3d,%3d]\n"), i/2, int(tcp[j]), int(tcp[j+1]), int(tcp[j+2]), int(tcp[j+3]));
                 j += 4;
+                if (tcp[j] == 255) endMarker = true;
               }
             }
           } else {
@@ -338,10 +413,12 @@ void loadCustomPalettes() {
             for (size_t i=0; i<palSize && pal[i].as<int>()<256; i+=4) {
               tcp[ i ] = (uint8_t) pal[ i ].as<int>(); // index
               for (size_t c=0; c<3; c++) tcp[i+1+c] = (uint8_t) pal[i+1+c].as<int>();
-              DEBUG_PRINTF_P(PSTR("%2u -> %3d [%3d,%3d,%3d]\n"), i, int(tcp[i]), int(tcp[i+1]), int(tcp[i+2]), int(tcp[i+3]));
+              DEBUG_PRINTF_P(PSTR("%2u -> %3d [%3d,%3d,%3d]\n"), i/4, int(tcp[i]), int(tcp[i+1]), int(tcp[i+2]), int(tcp[i+3]));
+              if (tcp[i] == 255) endMarker = true;
             }
           }
-          customPalettes.push_back(targetPalette.loadDynamicGradientPalette(tcp));
+          if (!endMarker) tcp[68] = 255; // add end of palette marker (last entry has to have index 255)
+          customPalettes.push_back(tcp);
         } else {
           DEBUG_PRINTLN(F("Wrong palette format."));
         }

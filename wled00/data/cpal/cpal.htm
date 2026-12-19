@@ -242,7 +242,7 @@
       }
     });
 
-    if (colorMarkers.length > 17) iExist = true;
+    if (colorMarkers.length > 17) iExist = true; // maximum number of palette entries is 18 (same as built-in)
     if (iExist) return; // Exit the function early if iExist is true
 
     if (truePos > 0 && truePos < 255) {
