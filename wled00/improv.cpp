@@ -17,8 +17,6 @@
 
 #define IMPROV_VERSION 1
 
-void parseWiFiCommand(char *rpcData);
-
 enum ImprovPacketType {
   Current_State = 0x01,
   Error_State = 0x02,
@@ -36,6 +34,29 @@ enum ImprovPacketByte {
 #ifndef WLED_DISABLE_IMPROV_WIFISCAN
 static bool improvWifiScanRunning = false;
 #endif
+
+static void parseWiFiCommand(char* rpcData) {
+  unsigned len = rpcData[0];
+  if (!len || len > 126) return;
+
+  unsigned ssidLen = rpcData[1];
+  if (ssidLen > len -1 || ssidLen > 32) return;
+  memset(multiWiFi[0].clientSSID, 0, 32);
+  memcpy(multiWiFi[0].clientSSID, rpcData+2, ssidLen);
+
+  memset(multiWiFi[0].clientPass, 0, 64);
+  if (len > ssidLen +1) {
+    unsigned passLen = rpcData[2+ssidLen];
+    memset(multiWiFi[0].clientPass, 0, 64);
+    memcpy(multiWiFi[0].clientPass, rpcData+3+ssidLen, passLen);
+  }
+
+  sendImprovStateResponse(0x03); //provisioning
+  improvActive = 2;
+
+  forceReconnect = true;
+  serializeConfig();
+}
 
 //blocking function to parse an Improv Serial packet
 void handleImprovPacket() {
@@ -94,7 +115,7 @@ void handleImprovPacket() {
             case ImprovRPCType::Request_State: {
               unsigned improvState = 0x02; //authorized
               if (isWiFiConfigured()) improvState = 0x03; //provisioning
-              if (Network.isConnected()) improvState = 0x04; //provisioned
+              if (WLED_CONNECTED) improvState = 0x04; //provisioned
               sendImprovStateResponse(improvState, false);
               if (improvState == 0x04) sendImprovIPRPCResult(ImprovRPCType::Request_State);
               break;
@@ -178,11 +199,11 @@ void sendImprovRPCResult(ImprovRPCType type, uint8_t n_strings, const char **str
 }
 
 void sendImprovIPRPCResult(ImprovRPCType type) {
-  if (Network.isConnected())
+  if (WLED_CONNECTED)
   {
     char urlStr[64];
     IPAddress localIP = Network.localIP();
-    unsigned len = sprintf(urlStr, "http://%d.%d.%d.%d", localIP[0], localIP[1], localIP[2], localIP[3]);
+    unsigned len = sprintf_P(urlStr, PSTR("http://%d.%d.%d.%d"), localIP[0], localIP[1], localIP[2], localIP[3]);
     if (len > 24) return; //sprintf fail?
     const char *str[1] = {urlStr};
     sendImprovRPCResult(type, 1, str);
@@ -250,25 +271,3 @@ void handleImprovWifiScan() {
 void startImprovWifiScan() {}
 void handleImprovWifiScan() {}
 #endif
-
-void parseWiFiCommand(char* rpcData) {
-  unsigned len = rpcData[0];
-  if (!len || len > 126) return;
-
-  unsigned ssidLen = rpcData[1];
-  if (ssidLen > len -1 || ssidLen > 32) return;
-  memset(multiWiFi[0].clientSSID, 0, sizeof(multiWiFi[0].clientSSID));
-  memcpy(multiWiFi[0].clientSSID, rpcData+2, ssidLen);
-
-  memset(multiWiFi[0].clientPass, 0, sizeof(multiWiFi[0].clientPass));
-  if (len > ssidLen +1) {
-    unsigned passLen = rpcData[2+ssidLen];
-    memcpy(multiWiFi[0].clientPass, rpcData+3+ssidLen, min(size_t(passLen), sizeof(multiWiFi[0].clientPass)));
-  }
-
-  sendImprovStateResponse(0x03); //provisioning
-  improvActive = 2;
-
-  forceReconnect = true;
-  serializeConfig();
-}

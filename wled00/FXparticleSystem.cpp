@@ -55,7 +55,9 @@ static bool checkBoundsAndWrap(int32_t &position, int32_t max, const int32_t par
 
 // ParticleSystem2D class functions
 // constructor
-ParticleSystem2D::ParticleSystem2D(uint32_t numberofparticles, uint32_t numberofsources, bool sizecontrol) {
+ParticleSystem2D::ParticleSystem2D(const Segment &seg, uint32_t numberofparticles, uint32_t numberofsources, bool sizecontrol)
+: _segment(seg)
+{
   PSPRINTLN("ParticleSystem2D constructor");
   numSources = numberofsources; // number of sources allocated in init
   numParticles = numberofparticles; // number of particles allocated in init
@@ -84,7 +86,7 @@ ParticleSystem2D::ParticleSystem2D(uint32_t numberofparticles, uint32_t numberof
 }
 
 // update function applies gravity, moves the particles, handles collisions and renders the particles
-void ParticleSystem2D::update(void) {
+void ParticleSystem2D::update() {
   //apply gravity globally if enabled
   if (particlesettings.useGravity) applyGravity();
 
@@ -465,9 +467,9 @@ void ParticleSystem2D::render() {
   TBlendType blend = particlesettings.colorByAge ? LINEARBLEND_NOWRAP : LINEARBLEND; // default color rendering: wrap palette
 
   if (motionBlur) { // motion-blurring active (fade existing pixels before overlaying new frame)
-    SEGMENT.fadeToBlackBy(motionBlur);
+    _segment.fadeOut(255 - motionBlur);
   } else { // no motion blurring: clear buffer
-    SEGMENT.clear();
+    _segment.clear();
   }
 
   // go over particles and render them to the buffer
@@ -487,85 +489,34 @@ void ParticleSystem2D::render() {
     if (!particles[i].hollow) baseRGB.setOpacity((particles[i].mass>>1) + 128); // use mass as opacity (128-255) for advanced particles
     renderParticle(i, baseRGB, particlesettings.wrapX, particlesettings.wrapY);
   }
-
-  // apply 2D blur to rendered frame
-  if (smearBlur) {
-    SEGMENT.blur2D(smearBlur, smearBlur, true);
-  }
 }
 
 // calculate pixel positions and brightness distribution and render the particle to local buffer or global buffer
 void ParticleSystem2D::renderParticle(const uint32_t particleindex, CRGBA color, const bool wrapX, const bool wrapY) {
   uint32_t particleRadius = particles[particleindex].size;
 
+  // work with bufferless segment
+  void  (Segment::*setPixelXY)(unsigned, unsigned, const CRGBA&) const = _segment.getPixels() ? &Segment::setPixelColorXYRaw : &Segment::setStripPixelColorXY;
+  CRGBA (Segment::*getPixelXY)(unsigned, unsigned) const               = _segment.getPixels() ? &Segment::getPixelColorXYRaw : &Segment::getPixelColorXY;
+
   // single pixel non-antialiased rendering
   if (particleRadius == 0) {
     const int32_t pxC = (particles[particleindex].x >> PS_P_SHIFT);
     const int32_t pyC = maxYpixel - (particles[particleindex].y >> PS_P_SHIFT);  // flip y coordinate (0,0 is bottom left in PS but top left in framebuffer)
-    if ((uint32_t)pxC <= (uint32_t)maxXpixel && (uint32_t)pyC <= (uint32_t)maxYpixel) SEGMENT.addPixelColorXYRaw(pxC, pyC, color);
+    if ((uint32_t)pxC <= (uint32_t)maxXpixel && (uint32_t)pyC <= (uint32_t)maxYpixel) (_segment.*setPixelXY)(pxC, pyC, (_segment.*getPixelXY)(pxC, pyC).add(color));
     return;
   }
 
   // this is faster than drawing ellipses for radius 1
   if (particleRadius == 1) {
+    // WUpixel operates in 16.8 fixed point format so adjust coordinates
     const int32_t pxC = particles[particleindex].x << (8 - PS_P_SHIFT);
     const int32_t pyC = (maxY - particles[particleindex].y) << (8 - PS_P_SHIFT);  // flip y coordinate (0,0 is bottom left in PS but top left in framebuffer)
-    if ((uint32_t)(pxC>>8) <= (uint32_t)maxXpixel && (uint32_t)(pyC>>8) <= (uint32_t)maxYpixel) SEGMENT.setWuPixelColor(pxC, pyC, color);
+    if ((uint32_t)(pxC>>8) <= (uint32_t)maxXpixel && (uint32_t)(pyC>>8) <= (uint32_t)maxYpixel) _segment.setWuPixelColor(pxC, pyC, color); // handles bufferless segment on its own
     return;
   }
 
-  particleRadius += 31; // adjust for actual subpixel size (radius 1 means 32 in 10.6 fixed point notation, i.e. 0.5 pixel)
-
-  // Draws filled ellipse or circle
-  // Note: all coordinates and radii are in 10.6 fixed point notation
-  auto drawEllipse = [&](uint16_t cx, uint16_t cy, uint16_t rx, uint16_t ry, bool hollow = false) {
-    auto mul106 = [](int16_t a, int16_t b) { return ((int32_t)a * b) >> PS_P_SHIFT; };      // 10.6 fixed point multiplication
-    auto int106 = [](int16_t a)            { int32_t s=(a<0?-1:1); return (int16_t)(s * ((s*a) >> PS_P_SHIFT)); }; // convert 10.6 fixed point to integer
-    //auto int106 = [](int16_t a)            { return (int16_t)(a / (1<<PS_P_SHIFT)); }; // convert 10.6 fixed point to integer
-
-    // if we want to optimize
-    //if (rx + ry == 0) return; // nothing to draw
-    //if (rx == 0) rx = ry; // make it a circle
-    //if (ry == 0) ry = rx; // make it a circle
-
-    // pre-calculate drawing bounds
-    const int32_t pxMin = int106(cx - rx);                        // minimum pixel coordinate for drawing; rounded down
-    const int32_t pxMax = int106(cx + rx + (1<<PS_P_SHIFT) - 1);  // maximum pixel coordinate for drawing; rounded up
-    const int32_t pyMin = int106(cy - ry);                        // minimum pixel coordinate for drawing; rounded down
-    const int32_t pyMax = int106(cy + ry + (1<<PS_P_SHIFT) - 1);  // maximum pixel coordinate for drawing; rounded up
-    const int32_t rxSq  = mul106(rx, rx);                         // x radius squared
-    const int32_t rySq  = mul106(ry, ry);                         // y radius squared
-
-    // traverse all pixels within bounding box and check if they are within ellipse
-    for (int y = pyMin; y < pyMax; y++) {
-      const int32_t dy = (y << PS_P_SHIFT) - cy;
-      for (int x = pxMin; x < pxMax; x++) {
-        const int32_t dx = (x << PS_P_SHIFT) - cx;
-        const int32_t dist = ((mul106(dx,dx)<<8)/rxSq) + ((mul106(dy,dy)<<8)/rySq); // dx2/rx2 + dy2/ry2 in fixed point (multiplied by 256 for better precision)
-        if (dist > 384 || (hollow && dist < 64)) continue;        // outside ellipse (actually it should be 256 but that will render a smaller ellipse)
-        int32_t px = x;
-        int32_t py = y;
-        if (wrapX) {
-          while (px < 0)         px += (maxXpixel + 1);
-          while (px > maxXpixel) px -= (maxXpixel + 1);
-        }
-        if (wrapY) {
-          while (py < 0)         py += (maxYpixel + 1);
-          while (py > maxYpixel) py -= (maxYpixel + 1);
-        }
-        if ((unsigned)px <= (unsigned)maxXpixel && (unsigned)py <= (unsigned)maxYpixel) {
-          // flip y coordinate (0,0 is bottom left in PS but top left in framebuffer)
-          py = maxYpixel - py;
-          if (dist > 192 || (hollow && dist < 128)) { // may need tuning!
-            CRGBA c = color;
-            // apply antialiasing: 384>dist>192 -> 64 to 255; 64<dist<128 -> 64 to 252
-            uint8_t alpha = dist > 192 ? 448 - dist : (dist*dist) >> 6; // may need tuning! (including inverse gamma according to @DedeHai)
-            SEGMENT.blendPixelColorXYRaw(px, py, c/*.setOpacity(alpha)*/, alpha); // may need tuning!
-          } else SEGMENT.setPixelColorXYRaw(px, py, color);
-        }
-      }
-    }
-  };
+  particleRadius += ((1<<(PS_P_SHIFT-1))-1); // adjust for actual subpixel size (radius 1 means 32 in 10.6 fixed point notation, i.e. 0.5 pixel)
 
   // using ellipse drawing for advanced size control
   uint32_t rx, ry;
@@ -577,7 +528,7 @@ void ParticleSystem2D::renderParticle(const uint32_t particleindex, CRGBA color,
   // limit to radius from 0.5 to 5 pixels
   rx = constrain(rx, 32, 320);
   ry = constrain(ry, 32, 320);
-  drawEllipse(particles[particleindex].x, particles[particleindex].y, rx, ry, particles[particleindex].hollow);
+  _segment.drawEllipse(particles[particleindex].x, particles[particleindex].y, rx, ry, color, !particles[particleindex].hollow, wrapX, wrapY, (smearBlur+1)>>4);
 }
 
 // detect collisions in an array of particles and handle them
@@ -883,7 +834,7 @@ static uint32_t calculateNumberOfSources2D(uint32_t pixels, uint32_t requestedso
 }
 
 //allocate memory for particle system class, particles, sprays plus additional memory requested by FX //TODO: add percentofparticles like in 1D to reduce memory footprint of some FX?
-static bool allocateParticleSystemMemory2D(uint32_t numparticles, uint32_t numsources, bool sizecontrol = false, uint32_t additionalbytes = 0) {
+static bool allocateParticleSystemMemory2D(Segment &seg, uint32_t numparticles, uint32_t numsources, bool sizecontrol = false, uint32_t additionalbytes = 0) {
   PSPRINTLN("PS 2D alloc");
   PSPRINTF(PSTR(" numparticles: %d numsources: %d additionalbytes: %d\n"), numparticles, numsources, additionalbytes);
   uint32_t requiredmemory = sizeof(ParticleSystem2D);
@@ -892,31 +843,31 @@ static bool allocateParticleSystemMemory2D(uint32_t numparticles, uint32_t numso
   if (sizecontrol) requiredmemory += sizeof(PSsizeControl) * numparticles;
   requiredmemory += sizeof(PSsource) * numsources;
   requiredmemory += additionalbytes;
-  return SEGMENT.allocateData(requiredmemory);
+  return seg.allocateData(requiredmemory);
 }
 
 // initialize Particle System, allocate additional bytes if needed (pointer to those bytes can be read from particle system class: PSdataEnd)
-bool initParticleSystem2D(ParticleSystem2D *&PartSys, uint32_t requestedsources, uint32_t additionalbytes, bool sizecontrol) {
+bool initParticleSystem2D(Segment &seg, ParticleSystem2D *&PartSys, uint32_t requestedsources, uint32_t additionalbytes, bool sizecontrol) {
   PSPRINTLN("PS 2D init");
   if (!strip.isMatrix) return false; // only for 2D
-  uint32_t cols = SEGMENT.vWidth();
-  uint32_t rows = SEGMENT.vHeight();
+  uint32_t cols = seg.vWidth();
+  uint32_t rows = seg.vHeight();
   uint32_t pixels = cols * rows;
 
   uint32_t numparticles = calculateNumberOfParticles2D(pixels, sizecontrol);
   PSPRINTF(PSTR(" segmentsize: %dx%d particles: %d\n"), cols, rows, numparticles);
   uint32_t numsources = calculateNumberOfSources2D(pixels, requestedsources);
-  while (!allocateParticleSystemMemory2D(numparticles, numsources, sizecontrol, additionalbytes) && numparticles >= 4) { // make sure we have at least 4 particles or quit
+  while (!allocateParticleSystemMemory2D(seg, numparticles, numsources, sizecontrol, additionalbytes) && numparticles >= 4) { // make sure we have at least 4 particles or quit
     numparticles = (numparticles>>1) & ~0x03; // try with less particles
     PSPRINTLN(F("PS 2D alloc failed, trying with less particles..."));
   }
   if (numparticles < 4) {
     PSPRINTLN(F("PS 2D alloc failed, not enough memory!"));
-    SEGMENT.deallocateData(); // free any previously allocated memory
+    seg.deallocateData(); // free any previously allocated memory
     return false; // allocation failed
   }
 
-  PartSys = new (SEGENV.data) ParticleSystem2D(numparticles, numsources, sizecontrol); // particle system constructor
+  PartSys = new (SEGENV.data) ParticleSystem2D(seg, numparticles, numsources, sizecontrol); // particle system constructor
   PartSys->setMatrixSize(cols, rows);
 
   PSPRINTLN(F("2D PS init done"));

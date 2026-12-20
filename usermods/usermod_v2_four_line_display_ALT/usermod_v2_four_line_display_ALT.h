@@ -572,7 +572,7 @@ void FourLineDisplayUsermod::setup() {
 
   if (nullptr == u8x8) {
     DEBUGUM_PRINTLN(F("Display init failed."));
-    PinManager::deallocateMultiplePins((const uint8_t*)ioPin, 4, PinOwner::UM_FourLineDisplay);
+    PinManager::deallocateMultiplePins(ioPin, 4, PinOwner::UM_FourLineDisplay);
     type = NONE;
     return;
   }
@@ -1035,7 +1035,7 @@ void FourLineDisplayUsermod::networkOverlay(const char* line1, long showHowLong)
     drawString(0, 0, line.c_str());
   }
   // Second row with Wifi name
-  String knownSsid = Network.isConnected() && !apActive ? WiFi.SSID() : WiFi.softAPSSID(); //apSSID
+  String knownSsid = WLED_CONNECTED && !apActive ? WiFi.SSID() : WiFi.softAPSSID(); //apSSID
   line = knownSsid.substring(0, getCols() > 1 ? getCols() - 2 : 0);
   if (line.length() < getCols()) center(line, getCols());
   drawString(0, lineHeight, line.c_str());
@@ -1044,7 +1044,7 @@ void FourLineDisplayUsermod::networkOverlay(const char* line1, long showHowLong)
     drawString(getCols() - 1, 0, "~");
   }
   // Third row with IP and Password in AP Mode
-  IPAddress knownIp =  Network.isConnected() && !apActive ? Network.localIP() : WiFi.softAPIP();
+  IPAddress knownIp = WLED_CONNECTED && !apActive ? Network.localIP() : WiFi.softAPIP();
   line = knownIp.toString();
   center(line, getCols());
   drawString(0, lineHeight*2, line.c_str());
@@ -1204,22 +1204,22 @@ void FourLineDisplayUsermod::onUpdateBegin(bool init) {
 //}
 
 void FourLineDisplayUsermod::appendConfigData() {
-  oappend(F("dd=addDropdown('4LineDisplay','type');"));
-  oappend(F("addOption(dd,'None',0);"));
-  oappend(F("addOption(dd,'SSD1306',1);"));
-  oappend(F("addOption(dd,'SH1106',2);"));
-  oappend(F("addOption(dd,'SSD1306 128x64',3);"));
-  oappend(F("addOption(dd,'SSD1305',4);"));
-  oappend(F("addOption(dd,'SSD1305 128x64',5);"));
-  oappend(F("addOption(dd,'SSD1309 128x64',9);"));
-  oappend(F("addOption(dd,'SSD1306 SPI',6);"));
-  oappend(F("addOption(dd,'SSD1306 SPI 128x64',7);"));
-  oappend(F("addOption(dd,'SSD1309 SPI 128x64',8);"));
-  oappend(F("addInfo('4LineDisplay:type',1,'<br><i class=\"warn\">Change may require reboot</i>','');"));
-  oappend(F("addInfo('4LineDisplay:pin[]',0,'','SPI CS');"));
-  oappend(F("addInfo('4LineDisplay:pin[]',1,'','SPI DC');"));
-  oappend(F("addInfo('4LineDisplay:pin[]',2,'','SPI/I2C RST');"));
-  oappend(F("addInfo('4LineDisplay:pin[]',3,'','Vext');"));
+  oappend(F("dd=addDD('4LineDisplay','type');"));
+  oappend(F("addO(dd,'None',0);"));
+  oappend(F("addO(dd,'SSD1306',1);"));
+  oappend(F("addO(dd,'SH1106',2);"));
+  oappend(F("addO(dd,'SSD1306 128x64',3);"));
+  oappend(F("addO(dd,'SSD1305',4);"));
+  oappend(F("addO(dd,'SSD1305 128x64',5);"));
+  oappend(F("addO(dd,'SSD1309 128x64',9);"));
+  oappend(F("addO(dd,'SSD1306 SPI',6);"));
+  oappend(F("addO(dd,'SSD1306 SPI 128x64',7);"));
+  oappend(F("addO(dd,'SSD1309 SPI 128x64',8);"));
+  oappend(F("addI('4LineDisplay:type',1,'<br><i class=\"warn\">Change may require reboot</i>','');"));
+  oappend(F("addI('4LineDisplay:pin[]',0,'','SPI CS');"));
+  oappend(F("addI('4LineDisplay:pin[]',1,'','SPI DC');"));
+  oappend(F("addI('4LineDisplay:pin[]',2,'','SPI/I2C RST');"));
+  oappend(F("addI('4LineDisplay:pin[]',3,'','Vext');"));
 }
 
 /*
@@ -1309,7 +1309,7 @@ bool FourLineDisplayUsermod::readFromConfig(JsonObject& root) {
     if (pinsChanged || type!=newType) {
       bool isSPI = (type == SSD1306_SPI || type == SSD1306_SPI64 || type == SSD1309_SPI64);
       bool newSPI = (newType == SSD1306_SPI || newType == SSD1306_SPI64 || newType == SSD1309_SPI64);
-      if (pinsChanged) PinManager::deallocateMultiplePins((const uint8_t*)oldPin, MAX_PINS, PinOwner::UM_FourLineDisplay);
+      if (pinsChanged) PinManager::deallocateMultiplePins(oldPin, MAX_PINS, PinOwner::UM_FourLineDisplay);
       if (isSPI) {
         if (!newSPI) {
           // was SPI but is no longer SPI

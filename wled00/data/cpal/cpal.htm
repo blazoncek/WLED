@@ -242,7 +242,7 @@
       }
     });
 
-    if (colorMarkers.length > 17) iExist = true;
+    if (colorMarkers.length > 17) iExist = true; // maximum number of palette entries is 18 (same as built-in)
     if (iExist) return; // Exit the function early if iExist is true
 
     if (truePos > 0 && truePos < 255) {
@@ -522,11 +522,11 @@
     try {
       var arr = [];
       const responseInfo = await fetch(getURL('/json/info'));     // fetch info (includes cpalcount and cpalmax)
-      const responsePalettes = await fetch(getURL('/json/pal'));  // fetch palette names
+      const responsePalettes = await fetch(getURL('/json/palettes'));  // fetch palette names
       const json = await responseInfo.json();
       palName = await responsePalettes.json();
-      cpalc = json.cpalcount;
       cpalm = json.cpalmax;
+      cpalc = Math.min(cpalm, json.cpalcount);
       // fetch palettes from device if working from local file
       if (loc && !localStorage.getItem(lsKey)) {
         getPalettesData(0, ()=>{
@@ -553,6 +553,7 @@
       } catch (error) {
         cpalc--; //remove audio/dynamically generated palettes
         console.error(`Possibly a dynamic palette: ${url} `, error);
+        break;
       }
     }
     //If there is room for more custom palettes, add an empty, gray slot

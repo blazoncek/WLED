@@ -7,14 +7,8 @@
  // applies chosen setment properties to legacy values
 void setValuesFromSegment(uint8_t s) {
   const Segment& seg = strip.getSegment(s);
-  colPri[0] = seg.colors[0].r;
-  colPri[1] = seg.colors[0].g;
-  colPri[2] = seg.colors[0].b;
-  colPri[3] = seg.colors[0].a;
-  colSec[0] = seg.colors[1].r;
-  colSec[1] = seg.colors[1].g;
-  colSec[2] = seg.colors[1].b;
-  colSec[3] = seg.colors[1].a;
+  colPri          = seg.colors[0]; if (!seg.hasWhite()) colPri.setOpacity(0); // strip alpha if not RGBW
+  colSec          = seg.colors[1]; if (!seg.hasWhite()) colPri.setOpacity(0); // strip alpha if not RGBW
   effectCurrent   = seg.mode;
   effectSpeed     = seg.speed;
   effectIntensity = seg.intensity;
@@ -31,10 +25,8 @@ void applyValuesToSelectedSegs() {
     if (effectIntensity != seg.intensity) {seg.intensity = effectIntensity; stateChanged = true;}
     if (effectPalette   != seg.palette)   {seg.setPalette(effectPalette);}
     if (effectCurrent   != seg.mode)      {seg.setMode(effectCurrent);}
-    uint32_t col0 = RGBW32(colPri[0], colPri[1], colPri[2], colPri[3]);
-    uint32_t col1 = RGBW32(colSec[0], colSec[1], colSec[2], colSec[3]);
-    if (col0 != seg.colors[0])            {seg.setColor(0, col0);}
-    if (col1 != seg.colors[1])            {seg.setColor(1, col1);}
+    if (colPri          != seg.colors[0]) {seg.setColor(0, colPri.color32);}
+    if (colSec          != seg.colors[1]) {seg.setColor(1, colSec.color32);}
   }
 }
 
@@ -44,9 +36,13 @@ void toggleOnOff() {
   if (bri == 0) {
     bri = briLast;
     strip.restartRuntime();
+    strip.resetTimebase(); // effect timing starts from beginning (offsets millis() so that strip.now will become 0)
     // we need to switch relay on immediately for delay to work properly
     toggleRelay(true);
   } else {
+    // set all segments to transition otherwise we may get a single-frame blackout (black flash) in non-fade transitions
+    // (race condition bri=0 but segment is not yet in transition yielding empty clipping) wled#5726
+    strip.setTransitionMode(true);
     briLast = bri;
     bri = 0;
     // we will switch off relay in handleBrightness() when transition finishes
@@ -97,12 +93,13 @@ void stateUpdated(byte callMode) {
 
   if (nightlightActive) return;
 
-  // off
-  if (briT == 0) {
-    if (callMode != CALL_MODE_NOTIFICATION) strip.resetTimebase(); //effect start from beginning
-  }
+  // we are off (perhaps switching to on; bri>0) so reset strip.now timebase to produce strip.now == 0 on next service() call
+  // however that is very unlikely (async calls) but will produce small number for strip.now nonetheless
+  //if (briT == 0) {
+  //  if (callMode != CALL_MODE_NOTIFICATION) strip.resetTimebase(); //effect start from beginning
+  //}
 
-  if (bri > 0) briLast = bri;
+  //if (bri > 0) briLast = bri;
 
   // state was updated, notifications were sent, determine if we need to set segments into transition mode and fade brightness
   if (strip.getTransition() == 0) {
@@ -147,7 +144,7 @@ void updateInterfaces(uint8_t callMode) {
   #ifndef WLED_DISABLE_ALEXA
   if (espalexaDevice != nullptr && callMode != CALL_MODE_ALEXA) {
     espalexaDevice->setValue(bri);
-    espalexaDevice->setColor(colPri[0], colPri[1], colPri[2]);
+    espalexaDevice->setColor(colPri.r, colPri.g, colPri.b);
   }
   #endif
   #ifndef WLED_DISABLE_MQTT
@@ -182,7 +179,6 @@ void handleBrightness() {
       }
       rlyStartTime = 0;                 // reset relay status
     }
-    strip.restartRuntime();             // switching from Off to On requires effects to be restarted
   }
 
   // perform fade global brightness transition

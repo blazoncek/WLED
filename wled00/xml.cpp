@@ -10,16 +10,16 @@ void XML_response(Print& dest)
   dest.printf_P(PSTR("<?xml version=\"1.0\" ?><vs><ac>%d</ac>"), (nightlightActive && nightlightMode > NL_MODE_SET) ? briT : bri);
   for (int i = 0; i < 3; i++)
   {
-   dest.printf_P(PSTR("<cl>%d</cl>"), colPri[i]);
+   dest.printf_P(PSTR("<cl>%d</cl>"), colPri[3-i]);
   }
   for (int i = 0; i < 3; i++)
   {
-    dest.printf_P(PSTR("<cs>%d</cs>"), colSec[i]);
+    dest.printf_P(PSTR("<cs>%d</cs>"), colSec[3-i]);
   }
   dest.printf_P(PSTR("<ns>%d</ns><nr>%d</nr><nl>%d</nl><nf>%d</nf><nd>%d</nd><nt>%d</nt><fx>%d</fx><sx>%d</sx><ix>%d</ix><fp>%d</fp><wv>%d</wv><ws>%d</ws><ps>%d</ps><cy>%d</cy><ds>%s%s</ds><ss>%d</ss></vs>"),
     notifyDirect, receiveGroups!=0, nightlightActive, nightlightMode > NL_MODE_SET, nightlightDelayMins,
     nightlightTargetBri, effectCurrent, effectSpeed, effectIntensity, effectPalette,
-    strip.hasWhiteChannel() ? colPri[3] : -1, colSec[3], currentPreset, currentPlaylist >= 0,
+    strip.hasWhiteChannel() ? colPri.a : -1, colSec.a, currentPreset, currentPlaylist >= 0,
     serverDescription, realtimeMode ? PSTR(" (live)") : "",
     strip.getFirstSelectedSegId()
   );
@@ -36,7 +36,7 @@ static void extractPin(Print& settingsScript, const JsonObject &obj, const char 
   }
 }
 
-void fillWLEDVersion(char *buf, size_t len) {
+static void fillWLEDVersion(char *buf, size_t len) {
   if (!buf || len == 0) return;
 
   snprintf_P(buf,len,PSTR("WLED %s (%d)<br>\\\"%s\\\"<br>(CPU: %s)"),
@@ -86,7 +86,7 @@ static void fillUMPins(Print& settingsScript, const JsonObject &mods)
   }
 }
 
-void appendGPIOinfo(Print& settingsScript) {
+static void appendGPIOinfo(Print& settingsScript) {
   settingsScript.print(F("um_p=[-1")); // has to have 1 element
   if (i2c_sda > -1 && i2c_scl > -1) {
     settingsScript.printf_P(PSTR(",%d,%d"), i2c_sda, i2c_scl);
@@ -160,6 +160,18 @@ void appendGPIOinfo(Print& settingsScript) {
   }
   settingsScript.print(F("];"));
 
+  // add info about ADC-capable GPIO (for analog button pin filtering)
+  settingsScript.print(F("adc_gpio=["));
+  firstPin = true;
+  for (unsigned i = 0; i < WLED_NUM_PINS; i++) {
+    if (PinManager::isAnalogPin(i)) {
+      if (!firstPin) settingsScript.print(',');
+      settingsScript.print(i);
+      firstPin = false;
+    }
+  }
+  settingsScript.print(F("];"));
+
   // add info about max. # of pins
   settingsScript.printf_P(PSTR("max_gpio=%d;"),WLED_NUM_PINS);
 }
@@ -189,6 +201,8 @@ void getSettingsJS(byte subPage, Print& settingsScript)
     char s[32];
     settingsScript.printf_P(PSTR("resetWiFi(%d);"), WLED_MAX_WIFI_COUNT);
     for (size_t n = 0; n < multiWiFi.size(); n++) {
+      String ssid = multiWiFi[n].clientSSID;
+      ssid.replace("\"","&quot;");
       l = strlen(multiWiFi[n].clientPass);
       char fpass[l+1]; //fill password field with ***
       fpass[l] = 0;
@@ -196,7 +210,7 @@ void getSettingsJS(byte subPage, Print& settingsScript)
       char bssid[13];
       fillMAC2Str(bssid, multiWiFi[n].bssid);
       settingsScript.printf_P(PSTR("addWiFi(\"%s\",\"%s\",\"%s\",0x%X,0x%X,0x%X);"),
-        multiWiFi[n].clientSSID,
+        ssid.c_str(),
         fpass,
         bssid,
         (uint32_t) multiWiFi[n].staticIP, // explicit cast required as this is a struct
@@ -251,10 +265,11 @@ void getSettingsJS(byte subPage, Print& settingsScript)
     settingsScript.print(F("gId('ethd').style.display='none';"));
     #endif
 
-    if (Network.isConnected()) //is connected
+    const char * const _ipTemplate = PSTR("%d.%d.%d.%d");
+    if (WLED_CONNECTED) //is connected
     {
       IPAddress localIP = Network.localIP();
-      snprintf(s, sizeof(s), "%d.%d.%d.%d", localIP[0], localIP[1], localIP[2], localIP[3]);
+      snprintf_P(s, sizeof(s), _ipTemplate, localIP[0], localIP[1], localIP[2], localIP[3]);
 
       #if defined(ARDUINO_ARCH_ESP32) && defined(WLED_USE_ETHERNET)
       if (Network.isEthernet()) strcat_P(s ,PSTR(" (Ethernet)"));
@@ -265,10 +280,10 @@ void getSettingsJS(byte subPage, Print& settingsScript)
       printSetIdHTML(settingsScript,PSTR("cip"),(char*)F("Not connected"));
     }
 
-    if (apActive && WiFi.softAPIP()[0] != 0) //is active
+    if (apActive && WiFi.softAPIP() != (uint32_t)0) //is active
     {
       IPAddress apIP = WiFi.softAPIP();
-      snprintf(s, sizeof(s), "%d.%d.%d.%d", apIP[0], apIP[1], apIP[2], apIP[3]);
+      snprintf_P(s, sizeof(s), _ipTemplate, apIP[0], apIP[1], apIP[2], apIP[3]);
       printSetIdHTML(settingsScript,PSTR("aip"),s);
     } else
     {
@@ -293,7 +308,9 @@ void getSettingsJS(byte subPage, Print& settingsScript)
   {
     appendGPIOinfo(settingsScript);
 
-    settingsScript.printf_P(PSTR("ledTypes=%s;"), BusManager::getLEDTypesJSONString().c_str());
+    settingsScript.printf(PSTR("ledTypes="));
+    BusManager::printLEDTypesArray(settingsScript);
+    settingsScript.print(';');
 
     // set limits
     settingsScript.printf_P(PSTR("bLimits(%d,%d,%d,%d,%d,%d,%d,%d,%d);"),
@@ -458,6 +475,7 @@ void getSettingsJS(byte subPage, Print& settingsScript)
     printSetFormCheckbox(settingsScript,PSTR("RP"),receiveNotificationPalette);
     printSetFormCheckbox(settingsScript,PSTR("SO"),receiveSegmentOptions);
     printSetFormCheckbox(settingsScript,PSTR("SG"),receiveSegmentBounds);
+    printSetFormCheckbox(settingsScript,PSTR("RA"),receiveApplyToAllSelected);
     printSetFormCheckbox(settingsScript,PSTR("SS"),sendNotifications);
     printSetFormCheckbox(settingsScript,PSTR("SD"),notifyDirect);
     printSetFormCheckbox(settingsScript,PSTR("SB"),notifyButton);
@@ -471,14 +489,18 @@ void getSettingsJS(byte subPage, Print& settingsScript)
     printSetFormCheckbox(settingsScript,PSTR("RD"),receiveDirect);
     printSetFormCheckbox(settingsScript,PSTR("MO"),useMainSegmentOnly);
     printSetFormCheckbox(settingsScript,PSTR("RLM"),realtimeRespectLedMaps);
-    printSetFormValue(settingsScript,PSTR("EP"),e131Port);
     printSetFormCheckbox(settingsScript,PSTR("ES"),e131SkipOutOfSequence);
+    printSetFormValue(settingsScript,PSTR("DA"),DMXAddress);
+    #ifndef WLED_USE_DDP_ONLY
+    printSetFormValue(settingsScript,PSTR("EP"),e131Port);
     printSetFormCheckbox(settingsScript,PSTR("EM"),e131Multicast);
     printSetFormValue(settingsScript,PSTR("EU"),e131Universe);
-    printSetFormValue(settingsScript,PSTR("DA"),DMXAddress);
     printSetFormValue(settingsScript,PSTR("XX"),DMXSegmentSpacing);
     printSetFormValue(settingsScript,PSTR("PY"),e131Priority);
     printSetFormValue(settingsScript,PSTR("DM"),DMXMode);
+    #else
+    settingsScript.print(F("toggle('E131');"));    // hide E1.31 settings
+    #endif
     printSetFormValue(settingsScript,PSTR("ET"),realtimeTimeoutMs);
     printSetFormCheckbox(settingsScript,PSTR("FB"),arlsForceMaxBri);
     printSetFormCheckbox(settingsScript,PSTR("RG"),arlsDisableGammaCorrection);
@@ -552,6 +574,7 @@ void getSettingsJS(byte subPage, Print& settingsScript)
     settingsScript.printf_P(PSTR("zones=%s;TZ();"), getTZNamesJSONString().c_str()); // we must fill select box immediately after populating array
     printSetFormCheckbox(settingsScript,PSTR("NT"),ntpEnabled);
     printSetFormValue(settingsScript,PSTR("NS"),ntpServerName);
+    printSetFormCheckbox(settingsScript,PSTR("DH"),ntpPreferDHCP);
     printSetFormCheckbox(settingsScript,PSTR("CF"),!useAMPM);
     printSetFormIndex(settingsScript,PSTR("TZ"),currentTimezone);
     printSetFormValue(settingsScript,PSTR("UO"),utcOffsetSecs);
@@ -563,6 +586,7 @@ void getSettingsJS(byte subPage, Print& settingsScript)
     getTimeString(tm);
     printSetIdHTML(settingsScript,PSTR("loct"),tm);
     if ((int)(longitude*10.0f) || (int)(latitude*10.0f)) {
+      time_t sunrise = getSunrise(), sunset = getSunset();
       sprintf_P(tm, PSTR("Sunrise: %02d:%02d Sunset: %02d:%02d"), hour(sunrise), minute(sunrise), hour(sunset), minute(sunset));
       printSetIdHTML(settingsScript,PSTR("sun"),tm);
     }
@@ -588,24 +612,14 @@ void getSettingsJS(byte subPage, Print& settingsScript)
     printSetFormValue(settingsScript,PSTR("MN"),macroNl);
     int i = 0;
     for (const auto &button : buttons) {
-      settingsScript.printf_P(PSTR("addRow(%d,%d,%d,%d);"), i++, button.macroButton, button.macroLongPress, button.macroDoublePress);
+      settingsScript.printf_P(PSTR("addBRow(%d,%d,%d,%d,%d);"), i++, button.macroButton, button.macroLongPress, button.macroDoublePress, button.type);
     }
 
-    char k[4];
-    k[2] = 0; //Time macros
-    for (i = 0; i<10; i++)
-    {
-      k[1] = 48+i; //ascii 0,1,2,3
-      if (i<8) { k[0] = 'H'; printSetFormValue(settingsScript,k,timerHours[i]); }
-      k[0] = 'N'; printSetFormValue(settingsScript,k,timerMinutes[i]);
-      k[0] = 'T'; printSetFormValue(settingsScript,k,timerMacro[i]);
-      k[0] = 'W'; printSetFormValue(settingsScript,k,timerWeekday[i]);
-      if (i<8) {
-        k[0] = 'M'; printSetFormValue(settingsScript,k,(timerMonth[i] >> 4) & 0x0F);
-				k[0] = 'P'; printSetFormValue(settingsScript,k,timerMonth[i] & 0x0F);
-        k[0] = 'D'; printSetFormValue(settingsScript,k,timerDay[i]);
-				k[0] = 'E'; printSetFormValue(settingsScript,k,timerDayEnd[i]);
-      }
+    settingsScript.printf_P(PSTR("maxTimers=%d;"), WLED_MAX_TIMERS);
+    for (const Timer& timer : timers) {
+      settingsScript.printf_P(PSTR("addTRow(%d,%d,%d,%d,%d,%d,%d,%d);"),
+                              timer.hour, timer.minute, timer.preset, timer.weekdays,
+                              timer.monthStart, timer.dayStart, timer.monthEnd, timer.dayEnd);
     }
   }
 
@@ -667,16 +681,37 @@ void getSettingsJS(byte subPage, Print& settingsScript)
     settingsScript.printf_P(PSTR("numM=%d;"), UsermodManager::getModCount());
     printSetFormValue(settingsScript,PSTR("SDA"),i2c_sda);
     printSetFormValue(settingsScript,PSTR("SCL"),i2c_scl);
+
+    #ifndef ESP8266
+    bool hspiInUse = false;
+      #ifdef WLED_USE_ETHERNET
+    for (unsigned b = 0; b < BusManager::getNumBusses(); b++) {
+      const Bus *bus = BusManager::getBus(b);
+      if (!bus || !bus->isOk()) continue;
+      if (bus->getType() >= TYPE_2PIN_MIN && bus->getType() <= TYPE_2PIN_MAX) {
+        hspiInUse = true;
+        break;
+      }
+    }
+      #endif
+    #endif
     printSetFormValue(settingsScript,PSTR("MOSI"),spi_mosi);
     printSetFormValue(settingsScript,PSTR("MISO"),spi_miso);
     printSetFormValue(settingsScript,PSTR("SCLK"),spi_sclk);
-    settingsScript.printf_P(PSTR("addInfo('SDA','%d');"
-                 "addInfo('SCL','%d');"
-                 "addInfo('MOSI','%d');"
-                 "addInfo('MISO','%d');"
-                 "addInfo('SCLK','%d');"),
-      HW_PIN_SDA, HW_PIN_SCL, HW_PIN_DATASPI, HW_PIN_MISOSPI, HW_PIN_CLOCKSPI
+    printSetFormValue(settingsScript,PSTR("SSEL"),spi_ssel);
+    settingsScript.printf_P(PSTR("addI('SDA','%d');"
+      "addI('SCL','%d');"
+      "addI('MOSI','%d');"
+      "addI('MISO','%d');"
+      "addI('SCLK','%d');"
+      "addI('SSEL','%d');"),
+      HW_PIN_SDA, HW_PIN_SCL, HW_PIN_MOSISPI, HW_PIN_MISOSPI, HW_PIN_CLOCKSPI, HW_PIN_SSELSPI
     );
+    #ifndef ESP8266
+    printSetFormCheckbox(settingsScript,PSTR("SD"),sdCard);
+    if (hspiInUse) settingsScript.print(F("toggle('spi');")); // hide SPI fields and SD card checkbox
+    else settingsScript.print(F("toggle('sd');")); // unhide SD card checkbox
+    #endif
     UsermodManager::appendConfigData(settingsScript);
   }
 

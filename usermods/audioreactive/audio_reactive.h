@@ -67,7 +67,7 @@
   #define PLOT_PRINTF(x...)
 #endif
 
-#define MAX_PALETTES 3
+#define MAX_AR_PALETTES 3
 #define NUM_GEQ_CHANNELS 16                     // number of frequency channels. Don't change !!
 
 class AudioReactive;                            // forward declaration
@@ -712,7 +712,7 @@ static uint16_t mode_ripplepeak() {                // * Ripple peak. By Andrew T
 
       case 255:                                           // Initialize ripple variables.
         ripples[i].pos = hw_random16(SEGLEN);
-        #ifdef ESP32
+        #ifdef ARDUINO_ARCH_ESP32
         if (FFT_MajorPeak > 1.0f)                         // log10(0) is "forbidden" (throws exception)
           ripples[i].color = (int)(log10f(FFT_MajorPeak) * 128.0f);
         else ripples[i].color = 0;
@@ -764,9 +764,9 @@ static uint16_t mode_gravcenter() {                // Gravcenter. By Andrew Tuli
   SEGMENT.fade_out(251);  // 30%
 
   float segmentSampleAvg = volumeSmth * (float)SEGMENT.intensity / 255.0f;
-  segmentSampleAvg *= 0.125; // divide by 8, to compensate for later "sensitivity" upscaling
+  segmentSampleAvg *= 0.125f; // divide by 8, to compensate for later "sensitivity" upscaling
 
-  float mySampleAvg = mapf(segmentSampleAvg*2.0, 0, 32, 0, (float)SEGLEN/2.0f); // map to pixels available in current segment
+  float mySampleAvg = mapf(segmentSampleAvg*2.0f, 0.0f, 32.0f, 0.0f, (float)SEGLEN/2.0f); // map to pixels available in current segment
   int tempsamp = constrain(mySampleAvg, 0, SEGLEN/2);     // Keep the sample from overflowing.
   uint8_t gravity = 8 - SEGMENT.speed/32;
 
@@ -809,7 +809,7 @@ static uint16_t mode_gravcentric() {                     // Gravcentric. By Andr
   float segmentSampleAvg = volumeSmth * (float)SEGMENT.intensity / 255.0f;
   segmentSampleAvg *= 0.125f; // divide by 8, to compensate for later "sensitivity" upscaling
 
-  float mySampleAvg = mapf(segmentSampleAvg*2.0, 0.0f, 32.0f, 0.0f, (float)SEGLEN/2.0f); // map to pixels availeable in current segment
+  float mySampleAvg = mapf(segmentSampleAvg*2.0f, 0.0f, 32.0f, 0.0f, (float)SEGLEN/2.0f); // map to pixels availeable in current segment
   int tempsamp = constrain(mySampleAvg, 0, SEGLEN/2);     // Keep the sample from overflowing.
   uint8_t gravity = 8 - SEGMENT.speed/32;
 
@@ -848,10 +848,10 @@ static uint16_t mode_gravimeter() {                // Gravmeter. By Andrew Tulin
   //SEGMENT.fade_out(240);
   SEGMENT.fade_out(249);  // 25%
 
-  float segmentSampleAvg = volumeSmth * (float)SEGMENT.intensity / 255.0;
-  segmentSampleAvg *= 0.25; // divide by 4, to compensate for later "sensitivity" upscaling
+  float segmentSampleAvg = volumeSmth * (float)SEGMENT.intensity / 255.0f;
+  segmentSampleAvg *= 0.25f; // divide by 4, to compensate for later "sensitivity" upscaling
 
-  float mySampleAvg = mapf(segmentSampleAvg*2.0, 0, 64, 0, (SEGLEN-1)); // map to pixels available in current segment
+  float mySampleAvg = mapf(segmentSampleAvg*2.0f, 0.0f, 64.0f, 0.0f, (SEGLEN-1)); // map to pixels available in current segment
   int tempsamp = constrain(mySampleAvg,0,SEGLEN-1);       // Keep the sample from overflowing.
   uint8_t gravity = 8 - SEGMENT.speed/32;
 
@@ -880,7 +880,7 @@ static const char _data_FX_MODE_GRAVIMETER[] PROGMEM = "Gravimeter@Rate of fall,
 //////////////////////
 static uint16_t mode_juggles() {                   // Juggles. By Andrew Tuline.
   SEGMENT.fade_out(224); // 6.25%
-  uint8_t my_sampleAgc = fmax(fmin(volumeSmth, 255.0), 0);
+  uint8_t my_sampleAgc = fmax(fmin(volumeSmth, 255.0f), 0.0f);
 
   for (size_t i=0; i<SEGMENT.intensity/32+1U; i++) {
     // if SEGLEN equals 1, we will always set color to the first and only pixel, but the effect is still good looking
@@ -924,11 +924,11 @@ static uint16_t mode_midnoise() {                  // Midnoise. By Andrew Tuline
   SEGMENT.fade_out(SEGMENT.speed);
   SEGMENT.fade_out(SEGMENT.speed);
 
-  float tmpSound2 = volumeSmth * (float)SEGMENT.intensity / 256.0;  // Too sensitive.
-  tmpSound2 *= (float)SEGMENT.intensity / 128.0;              // Reduce sensitivity/length.
+  float tmpSound2 = volumeSmth * (float)SEGMENT.intensity / 256.0f;  // Too sensitive.
+  tmpSound2 *= (float)SEGMENT.intensity / 128.0f;              // Reduce sensitivity/length.
 
-  unsigned maxLen = mapf(tmpSound2, 0, 127, 0, SEGLEN/2);
-  if (maxLen >SEGLEN/2) maxLen = SEGLEN/2;
+  unsigned maxLen = mapf(tmpSound2, 0.0f, 127.0f, 0.0f, SEGLEN/2);
+  if (maxLen > SEGLEN/2) maxLen = SEGLEN/2;
 
   for (unsigned i=(SEGLEN/2-maxLen); i<(SEGLEN/2+maxLen); i++) {
     uint8_t index = inoise8(i*volumeSmth+SEGENV.aux0, SEGENV.aux1+i*volumeSmth);  // Get a value from the noise function. I'm using both x and y axis.
@@ -976,8 +976,8 @@ static uint16_t mode_noisemeter() {                // Noisemeter. By Andrew Tuli
   uint8_t fadeRate = map(SEGMENT.speed,0,255,200,254);
   SEGMENT.fade_out(fadeRate);
 
-  float tmpSound2 = volumeRaw * 2.0 * (float)SEGMENT.intensity / 255.0;
-  unsigned maxLen = mapf(tmpSound2, 0, 255, 0, SEGLEN); // map to pixels available in current segment              // Still a bit too sensitive.
+  float tmpSound2 = volumeRaw * 2.0f * (float)SEGMENT.intensity / 255.0f;
+  unsigned maxLen = mapf(tmpSound2, 0.0f, 255.0f, 0.0f, SEGLEN); // map to pixels available in current segment              // Still a bit too sensitive.
   if (maxLen < 0) maxLen = 0;
   if (maxLen > SEGLEN) maxLen = SEGLEN;
 
@@ -1315,7 +1315,7 @@ static uint16_t mode_freqwave() {                  // Freqwave. By Andreas Plesc
   if(SEGENV.aux0 != secondHand) {
     SEGENV.aux0 = secondHand;
 
-    float sensitivity = mapf(SEGMENT.custom3, 1, 31, 1, 10); // reduced resolution slider
+    float sensitivity = mapf(SEGMENT.custom3, 1.0f, 31.0f, 1.0f, 10.0f); // reduced resolution slider
     float pixVal = min(255.0f, volumeSmth * (float)SEGMENT.intensity / 256.0f * sensitivity);
     float intensity = mapf(pixVal, 0.0f, 255.0f, 0.0f, 100.0f) / 100.0f;  // make a brightness from the last avg
 
@@ -1359,7 +1359,7 @@ static uint16_t mode_gravfreq() {                  // Gravfreq. By Andrew Tuline
   float segmentSampleAvg = volumeSmth * (float)SEGMENT.intensity / 255.0f;
   segmentSampleAvg *= 0.125f; // divide by 8,  to compensate for later "sensitivity" upscaling
 
-  float mySampleAvg = mapf(segmentSampleAvg*2.0f, 0,32, 0, (float)SEGLEN/2.0f); // map to pixels availeable in current segment
+  float mySampleAvg = mapf(segmentSampleAvg*2.0f, 0.0f,32.0f, 0.0f, (float)SEGLEN/2.0f); // map to pixels availeable in current segment
   int tempsamp = constrain(mySampleAvg,0,SEGLEN/2);     // Keep the sample from overflowing.
   uint8_t gravity = 8 - SEGMENT.speed/32;
 
@@ -1424,9 +1424,9 @@ static uint16_t mode_rocktaves() {                 // Rocktaves. Same note from 
   if (my_magnitude < 48) volTemp = 0;                     // We need to squelch out the background noise.
   if (my_magnitude > 144) volTemp = 255;                  // everything above this is full brightness
 
-  while ( frTemp > 249 ) {
+  while ( frTemp > 249.0f ) {
     octCount++;                                           // This should go up to 5.
-    frTemp = frTemp/2;
+    frTemp = frTemp/2.0f;
   }
 
   frTemp -= 132.0f;                                       // This should give us a base musical note of C3
@@ -1462,7 +1462,7 @@ static uint16_t mode_waterfall() {                   // Waterfall. By: Andrew Tu
     SEGENV.aux0 = secondHand;
 
     //uint8_t pixCol = (log10f((float)FFT_MajorPeak) - 2.26f) * 177;  // 10Khz sampling - log10 frequency range is from 2.26 (182hz) to 3.7 (5012hz). Let's scale accordingly.
-    uint8_t pixCol = (log10f(FFT_MajorPeak) - 2.26f) * 150;           // 22Khz sampling - log10 frequency range is from 2.26 (182hz) to 3.967 (9260hz). Let's scale accordingly.
+    uint8_t pixCol = (log10f(FFT_MajorPeak) - 2.26f) * 150.0f;        // 22Khz sampling - log10 frequency range is from 2.26 (182hz) to 3.967 (9260hz). Let's scale accordingly.
     if (FFT_MajorPeak < 182.0f) pixCol = 0;                           // handle underflow
 
     unsigned k = SEGLEN-1;
@@ -1757,7 +1757,7 @@ uint16_t mode_particleGEQ() {
   ParticleSystem2D *PartSys = nullptr;
 
   if (SEGMENT.call == 0) { // initialization
-    if (!initParticleSystem2D(PartSys, 1))
+    if (!initParticleSystem2D(SEGMENT, PartSys, 1))
       return mode_static(); // allocation failed or not 2D
     PartSys->setKillOutOfBounds(true);
     PartSys->setUsedParticles(170); // use 2/3 of available particles
@@ -1831,7 +1831,7 @@ uint16_t mode_particlecenterGEQ() {
   uint32_t i;
 
   if (SEGMENT.call == 0) { // initialization
-    if (!initParticleSystem2D(PartSys, NUMBEROFSOURCES))  // init, request 16 sources
+    if (!initParticleSystem2D(SEGMENT, PartSys, NUMBEROFSOURCES))  // init, request 16 sources
       return mode_static(); // allocation failed or not 2D
 
     numSprays = min(PartSys->numSources, (uint32_t)NUMBEROFSOURCES);
@@ -2233,7 +2233,7 @@ class AudioReactive : public Usermod {
 
     bool     initDone = false;
     bool     addPalettes = false;
-    int8_t   palettes = 0;
+    int8_t   paletteStart = 0;
 
     // variables  for UDP sound sync
     WiFiUDP fftUdp;               // UDP object for sound sync (from WiFi UDP, not Async UDP!) 
@@ -2276,8 +2276,6 @@ class AudioReactive : public Usermod {
     static const char UDP_SYNC_HEADER_v1[];
 
     // private methods
-    void removeAudioPalettes();
-    void createAudioPalettes();
     CRGBA getCRGBForBand(int x, int pal);
     void fillAudioPalettes();
 
@@ -2885,7 +2883,7 @@ class AudioReactive : public Usermod {
       }
 #endif
       if (enabled) connectUDPSoundSync();
-      if (enabled && addPalettes) createAudioPalettes();
+
       initDone = true;
     }
 
@@ -3318,9 +3316,6 @@ class AudioReactive : public Usermod {
           enabled = usermod[FPSTR(_enabled)].as<bool>();
           if (prevEnabled != enabled) {
             onUpdateBegin(!enabled);  // create/destroy FFT task
-            // add/remove custom/audioreactive palettes
-            removeAudioPalettes();
-            createAudioPalettes();
           }
         }
         #ifdef ARDUINO_ARCH_ESP32
@@ -3332,20 +3327,14 @@ class AudioReactive : public Usermod {
           simulationId = (soundSimulations_t)min(3,max(0,usermod[FPSTR(_soundSim)].as<int>()));
         }
       }
-      if (root.containsKey(F("rmcpal")) && root[F("rmcpal")].as<bool>()) {
-        // handle removal of custom palettes from JSON call so we don't break things
-        // actual custom palette removal is done *after* usermod's readFromJsonState() is called
-        removeAudioPalettes();
-      }
     }
 
+    /*
     void onStateChange(uint8_t callMode) override {
       if (initDone) {
-        // if palettes were removed during JSON call re-add them
-        // "rmcpal" on its own will not trigger stateChanged but any other change may, so eventually palettes will be re-added
-        createAudioPalettes();
       }
     }
+    */
 
     /*
      * addToConfig() can be used to add custom persistent settings to the cfg.json file in the "um" (usermod) object.
@@ -3467,11 +3456,6 @@ class AudioReactive : public Usermod {
       configComplete &= getJsonValue(top["sync"]["port"], audioSyncPort);
       configComplete &= getJsonValue(top["sync"]["mode"], audioSyncEnabled);
 
-      if (initDone) {
-        // add/remove custom/audioreactive palettes
-        removeAudioPalettes();
-        createAudioPalettes();
-      } // else setup() will create palettes otherwise they would be removed by loading custom palettes
       return configComplete;
     }
 
@@ -3479,64 +3463,65 @@ class AudioReactive : public Usermod {
     void appendConfigData(Print& uiScript) override
     {
       uiScript.print(F("ux='AudioReactive';"));         // ux = shortcut for Audioreactive - fingers crossed that "ux" isn't already used as JS var, html post parameter or css style
-      uiScript.print(F("dd=addDropdown(ux,'sound-sim');"));
-      uiScript.print(F("addOption(dd,'BeatSin',0);"));
-      uiScript.print(F("addOption(dd,'WeWillRockYou',1);"));
-      uiScript.print(F("addOption(dd,'10/13',2);"));
-      uiScript.print(F("addOption(dd,'14/3',3);"));
+      uiScript.print(F("dd=addDD(ux,'sound-sim');"));
+      uiScript.print(F("addO(dd,'BeatSin',0);"));
+      uiScript.print(F("addO(dd,'WeWillRockYou',1);"));
+      uiScript.print(F("addO(dd,'10/13',2);"));
+      uiScript.print(F("addO(dd,'14/3',3);"));
 #ifdef ARDUINO_ARCH_ESP32
-      uiScript.print(F("dd=addDropdown(ux,'digitalmic:type');"));
-      uiScript.print(F("addOption(dd,'None - network receive',0);"));
-      uiScript.print(F("addOption(dd,'Generic I2S',1);"));
-      uiScript.print(F("addOption(dd,'ES7243',2);"));
-      uiScript.print(F("addOption(dd,'SPH0654',3);"));
-      uiScript.print(F("addOption(dd,'Generic I2S with Mclk',4);"));
+      uiScript.print(F("dd=addDD(ux,'digitalmic:type');"));
+      uiScript.print(F("addO(dd,'None - network receive',0);"));
+      uiScript.print(F("addO(dd,'Generic I2S',1);"));
+      uiScript.print(F("addO(dd,'ES7243',2);"));
+      uiScript.print(F("addO(dd,'SPH0654',3);"));
+      uiScript.print(F("addO(dd,'Generic I2S with Mclk',4);"));
       #if !defined(CONFIG_IDF_TARGET_ESP32S2) && !defined(CONFIG_IDF_TARGET_ESP32C3)
-      uiScript.print(F("addOption(dd,'Generic PDM',5);"));
+      uiScript.print(F("addO(dd,'Generic PDM',5);"));
       #endif
-      uiScript.print(F("addOption(dd,'ES8388',6);"));
+      uiScript.print(F("addO(dd,'ES8388',6);"));
 
-      uiScript.print(F("dd=addDropdown(ux,'config:AGC');"));
-      uiScript.print(F("addOption(dd,'Off',0);"));
-      uiScript.print(F("addOption(dd,'Normal',1);"));
-      uiScript.print(F("addOption(dd,'Vivid',2);"));
-      uiScript.print(F("addOption(dd,'Lazy',3);"));
+      uiScript.print(F("dd=addDD(ux,'config:AGC');"));
+      uiScript.print(F("addO(dd,'Off',0);"));
+      uiScript.print(F("addO(dd,'Normal',1);"));
+      uiScript.print(F("addO(dd,'Vivid',2);"));
+      uiScript.print(F("addO(dd,'Lazy',3);"));
 
-      uiScript.print(F("dd=addDropdown(ux,'dynamics:limiter');"));
-      uiScript.print(F("addOption(dd,'Off',0);"));
-      uiScript.print(F("addOption(dd,'On',1);"));
-      uiScript.print(F("addInfo(ux+':dynamics:limiter',0,' On ');"));  // 0 is field type, 1 is actual field
-      uiScript.print(F("addInfo(ux+':dynamics:rise',1,'ms <i>(&#x266A; effects only)</i>');"));
-      uiScript.print(F("addInfo(ux+':dynamics:fall',1,'ms <i>(&#x266A; effects only)</i>');"));
+      uiScript.print(F("dd=addDD(ux,'dynamics:limiter');"));
+      uiScript.print(F("addO(dd,'Off',0);"));
+      uiScript.print(F("addO(dd,'On',1);"));
+      uiScript.print(F("addI(ux+':dynamics:limiter',0,' On ');"));  // 0 is field type, 1 is actual field
+      uiScript.print(F("addI(ux+':dynamics:rise',1,'ms <i>(&#x266A; effects only)</i>');"));
+      uiScript.print(F("addI(ux+':dynamics:fall',1,'ms <i>(&#x266A; effects only)</i>');"));
 
-      uiScript.print(F("dd=addDropdown(ux,'frequency:scale');"));
-      uiScript.print(F("addOption(dd,'None',0);"));
-      uiScript.print(F("addOption(dd,'Linear (Amplitude)',2);"));
-      uiScript.print(F("addOption(dd,'Square Root (Energy)',3);"));
-      uiScript.print(F("addOption(dd,'Logarithmic (Loudness)',1);"));
+      uiScript.print(F("dd=addDD(ux,'frequency:scale');"));
+      uiScript.print(F("addO(dd,'None',0);"));
+      uiScript.print(F("addO(dd,'Linear (Amplitude)',2);"));
+      uiScript.print(F("addO(dd,'Square Root (Energy)',3);"));
+      uiScript.print(F("addO(dd,'Logarithmic (Loudness)',1);"));
 #endif
 
-      uiScript.print(F("dd=addDropdown(ux,'sync:mode');"));
-      uiScript.print(F("addOption(dd,'Off',0);"));
+      uiScript.print(F("dd=addDD(ux,'sync:mode');"));
+      uiScript.print(F("addO(dd,'Off',0);"));
 #ifdef ARDUINO_ARCH_ESP32
-      uiScript.print(F("addOption(dd,'Send',1);"));
+      uiScript.print(F("addO(dd,'Send',1);"));
 #endif
-      uiScript.print(F("addOption(dd,'Receive',2);"));
+      uiScript.print(F("addO(dd,'Receive',2);"));
 #ifdef ARDUINO_ARCH_ESP32
-      uiScript.print(F("addInfo(ux+':digitalmic:type',1,'<i class=\"warn\">requires reboot!</i>');"));  // 0 is field type, 1 is actual field
+      uiScript.print(F("addI(ux+':digitalmic:type',1,'<i class=\"warn\">requires reboot!</i>');"));  // 0 is field type, 1 is actual field
       uiScript.print(F("uxp=ux+':digitalmic:pin[]';")); // uxp = shortcut for AudioReactive:digitalmic:pin[]
-      uiScript.print(F("addInfo(uxp,0,'<i>sd/data/dout</i>','I2S SD');"));
-      uiScript.print(F("addInfo(uxp,1,'<i>ws/clk/lrck</i>','I2S WS');"));
-      uiScript.print(F("addInfo(uxp,2,'<i>sck/bclk</i>','I2S SCK');"));
+      uiScript.print(F("addI(uxp,0,'<i>sd/data/dout</i>','I2S SD');"));
+      uiScript.print(F("addI(uxp,1,'<i>ws/clk/lrck</i>','I2S WS');"));
+      uiScript.print(F("addI(uxp,2,'<i>sck/bclk</i>','I2S SCK');"));
       #if !defined(CONFIG_IDF_TARGET_ESP32S2) && !defined(CONFIG_IDF_TARGET_ESP32C3) && !defined(CONFIG_IDF_TARGET_ESP32S3)
-      uiScript.print(F("addInfo(uxp,3,'<i>only use -1, 0, 1 or 3</i>','I2S MCLK');"));
+      uiScript.print(F("addI(uxp,3,'<i>only use -1, 0, 1 or 3</i>','I2S MCLK');"));
       #else
-      uiScript.print(F("addInfo(uxp,3,'<i>master clock</i>','I2S MCLK');"));
+      uiScript.print(F("addI(uxp,3,'<i>master clock</i>','I2S MCLK');"));
       #endif
 #endif
     }
 
 
+    void appendPalettes() override;
     /*
      * handleOverlayDraw() is called just before every show() (LED strip update frame) after effects have set the colors.
      * Use this to blank out some LEDs or set them to a different color regardless of the set effect mode.
@@ -3559,25 +3544,16 @@ class AudioReactive : public Usermod {
     }
 };
 
-void AudioReactive::removeAudioPalettes() {
-  DEBUGSR_PRINTLN(F("Removing audio palettes."));
-  while (palettes>0) {
-    customPalettes.pop_back();
-    DEBUGSR_PRINTLN(palettes);
-    palettes--;
-  }
+void AudioReactive::appendPalettes() {
   DEBUGSR_PRINT(F("Total # of palettes: ")); DEBUGSR_PRINTLN(customPalettes.size());
-}
-
-void AudioReactive::createAudioPalettes() {
-  DEBUGSR_PRINT(F("Total # of palettes: ")); DEBUGSR_PRINTLN(customPalettes.size());
-  if (palettes || !addPalettes || !enabled) return;
+  if (!addPalettes || !enabled) return;
+  paletteStart = customPalettes.size();
   DEBUGSR_PRINTLN(F("Adding audio palettes."));
-  for (int i=0; i<MAX_PALETTES; i++)
-    if (customPalettes.size() < 10) {
-      customPalettes.push_back(CRGBPalette16(CRGB(BLACK)));
-      palettes++;
-      DEBUGSR_PRINTLN(palettes);
+  for (int i = 0; i < MAX_AR_PALETTES; i++)
+    if (customPalettes.size() < WLED_MAX_CUSTOM_PALETTES) {
+      std::array<byte, 72> tcp; //support gradient palettes with up to 18 entries [i, r, g, b]
+      tcp.fill(0); tcp[4] = 255;
+      customPalettes.push_back(tcp);
     } else break;
 }
 
@@ -3608,13 +3584,9 @@ CRGBA AudioReactive::getCRGBForBand(int x, int pal) {
 }
 
 void AudioReactive::fillAudioPalettes() {
-  if (!palettes) return;
-  size_t lastCustPalette = customPalettes.size();
-  if (int(lastCustPalette) >= palettes) lastCustPalette -= palettes;
-  for (int pal=0; pal<palettes; pal++) {
-    uint8_t tcp[16];  // Needs to be 4 times however many colors are being used.
-                      // 3 colors = 12, 4 colors = 16, etc.
-
+  if (!addPalettes || !enabled) return;
+  std::array<byte, 72> tcp; //support gradient palettes with up to 18 entries [i, r, g, b]
+  for (int pal = paletteStart; pal < MAX_AR_PALETTES + paletteStart && pal < WLED_MAX_CUSTOM_PALETTES; pal++) {
     tcp[0] = 0;  // anchor of first color - must be zero
     tcp[1] = 0;
     tcp[2] = 0;
@@ -3638,7 +3610,7 @@ void AudioReactive::fillAudioPalettes() {
     tcp[14] = rgb.g;
     tcp[15] = rgb.b;
 
-    customPalettes[lastCustPalette+pal].loadDynamicGradientPalette(tcp);
+    memcpy(&(customPalettes[pal]), tcp.data(), tcp.size());
   }
 }
 
@@ -3703,3 +3675,6 @@ const char AudioReactive::_addPalettes[]       PROGMEM = "add-palettes";
 const char AudioReactive::_soundSim[]          PROGMEM = "sound-sim";
 const char AudioReactive::UDP_SYNC_HEADER[]    PROGMEM = "00002"; // new sync header version, as format no longer compatible with previous structure
 const char AudioReactive::UDP_SYNC_HEADER_v1[] PROGMEM = "00001"; // old sync header version - need to add backwards-compatibility feature
+
+#undef MAX_AR_PALETTES
+#undef NUM_GEQ_CHANNELS

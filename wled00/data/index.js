@@ -16,16 +16,16 @@ var simplifiedUI = false;
 var tr = 7;
 var d = document;
 const ranges = RangeTouch.setup('input[type="range"]', {});
-var retry = false;
 var palettesData;
 var fxdata = [];
-var pJson = {}; // array of presets
+var pJson = {}, eJson = {}, lJson = {}; // array of presets
 var plJson = {}; // array of playlists
 var pN = "", pI = 0, pNum = 0;
-var pmt = 1, pmtLS = 0, pmtLast = 0;
+var pmt = 1, pmtLS = 0; // presetModifiedTime : 0 unmodified since boot, >0 actual Toki time in seconds
 var lastinfo = {};
 var isM = false, mw = 0, mh=0;
 var ws, wsRpt=0;
+var _intSSEP = null;
 var cfg = {
 	theme:{base:"dark", bg:{url:"", rnd: false, rndGrayscale: false, rndBlur: false}, alpha:{bg:0.6,tab:0.8}, color:{bg:""}},
 	comp :{colors:{picker: true, rgb: false, quick: true, hex: false},
@@ -34,12 +34,12 @@ var cfg = {
 };
 // [year, month (0 -> January, 11 -> December), day, duration in days, image url]
 var hol = [
-	[0, 11, 24, 4, "https://aircoookie.github.io/xmas.png"],		// christmas
+	[0, 11, 24, 4, "https://aircoookie.github.io/xmas.png"],        // christmas
 	[0, 2, 17, 1, "https://images.alphacoders.com/491/491123.jpg"], // st. Patrick's day
-	[2026, 3, 5, 2, "https://aircoookie.github.io/easter.png"],		// easter 2025
-	[2027, 2, 28, 2, "https://aircoookie.github.io/easter.png"],	// easter 2027
-	[0, 6, 4, 1, "https://images.alphacoders.com/516/516792.jpg"],	// 4th of July
-	[0, 0, 1, 1, "https://images.alphacoders.com/119/1198800.jpg"]	// new year
+	[2028, 3, 16, 2, "https://aircoookie.github.io/easter.png"],    // easter 2028
+	[2027, 2, 28, 2, "https://aircoookie.github.io/easter.png"],    // easter 2027
+	[0, 6, 4, 1, "https://images.alphacoders.com/516/516792.jpg"],  // 4th of July
+	[0, 0, 1, 1, "https://images.alphacoders.com/119/1198800.jpg"]  // new year
 ];
 
 var cpick = new iro.ColorPicker("#picker", {
@@ -57,7 +57,9 @@ function handleVisibilityChange() {if (!d.hidden && new Date () - lastUpdate > 3
 function sCol(na, col) {d.documentElement.style.setProperty(na, col);}
 function gId(c) {return d.getElementById(c);}
 function gEBCN(c) {return d.getElementsByClassName(c);}
+function qS(s) { return d.querySelector(s); }
 function qSA(s) { return d.querySelectorAll(s); }
+function cE(s) { return d.createElement(s); }
 function isEmpty(o) {for (const i in o) return false; return true;}
 function isObj(i) {return (i && typeof i === 'object' && !Array.isArray(i));}
 function isNumeric(n) {return !isNaN(parseFloat(n)) && isFinite(n);}
@@ -180,7 +182,7 @@ function cTheme(light) {
 function loadBg() {
 	const { url: iUrl, rnd: iRnd } = cfg.theme.bg;
 	const bg = gId('bg');
-	const img = d.createElement("img");
+	const img = cE("img");
 	img.src = iUrl;
 	if (!iUrl || iRnd) {
 		const today = new Date();
@@ -201,20 +203,68 @@ function loadBg() {
 	});
 }
 
-function loadSkinCSS(cId)
-{
-	if (!gId(cId))	// check if element exists
-	{
-		var h  = d.getElementsByTagName('head')[0];
-		var l  = d.createElement('link');
-		l.id   = cId;
-		l.rel  = 'stylesheet';
-		l.type = 'text/css';
+function loadSkinCSS(cId) {
+	return new Promise((resolve, reject) => {
+		if (gId(cId)) return resolve();
+		const l = cE('link');
+		l.id = cId;
+		l.rel = 'stylesheet';
 		l.href = getURL('/skin.css');
-		l.media = 'all';
-		h.appendChild(l);
+		l.onload = resolve;
+		l.onerror = reject;
+		d.head.appendChild(l);
+	});
+}
+// takes state object (and passes it to inject code if loaded)
+function loadUmInject(s) {
+	// check if we have a usermod that supports injection
+	// usermod needs to implement addToJsonState() and add "JS" property with "true" value, i.e. state:{..., mod:{ on:true, JS:true,...}, ...}
+	let hasJS = false;
+	(function JScheck(o/*, s*/) {
+		if (!isObj(o)) return; // check only actual objects
+    	for (var p in o) {
+			if (Object.hasOwn(o, p)) {
+				if (typeof o[p] == "object") { // recurse arrays too (but ignore content)
+					JScheck(o[p]/*, s + '.' + p*/);
+				} else {
+					//console.log(s+'.' + p + ":" + o[p]);
+					if (p == "JS" && o[p] == true) hasJS = true;
+				}
+			}
+		}
+	})(s/*, ""*/);
+	if (!hasJS) return;
+
+	let safeInject = () => { if (typeof umInject == "function") try { umInject(s); } catch (e) { console.log(e); } };
+	if (gId("umInj")) {
+		safeInject(); // already loaded
+	} else {
+		let scE = cE("script");
+		scE.id = "umInj";
+		scE.src = getURL("/um.js");
+		scE.async = false;
+		scE.onload = safeInject;
+		scE.onerror = (e) => {
+			console.log("Usermod inject script not present or failed to load", e);
+		};
+		d.body.appendChild(scE);
 	}
 }
+
+/*
+// sample umInject function that adds "Hello" text to segment box (content supplied by usermod)
+function umInject(s) {
+	// state object "s" not used in the example
+	qSA("#segcont div.lstI .segin").forEach((s,i)=>{
+		if (s.querySelector("div#cust"+i)) return;
+		let div = cE("div");
+		div.id = "cust"+i;
+		div.classList.add("lbl-l");
+		div.innerText = "Hello "+i;
+		s.appendChild(div);
+	});
+}
+*/
 
 function getURL(path) {
 	return (loc ? locproto + "//" + locip : "") + path;
@@ -279,19 +329,32 @@ function onLoad()
 	cpick.on("color:change", () => {updatePSliders()});
 	pmtLS = localStorage.getItem('wledPmt');
 
-	// Load initial data
-	loadPalettes(()=>{
-		// fill effect extra data array
-		loadFXData(()=>{
-			// load and populate effects
-			setTimeout(()=>{loadFX(()=>{
-				loadPalettesData(()=>{
-					requestJson();// will load presets and create WS
-					if (cfg.comp.css) setTimeout(()=>{loadSkinCSS('skinCss')},50);
-				});
-			})},50);
-		});
-	});
+	// Load initial data sequentially, no parallel requests to avoid "503" errors when heap is low (slower but much more reliable)
+	(async ()=>{
+		try {
+			await loadPalettes();        // loads base palettes and builds #pallist (safe first)
+			await loadFXData();          // loads fx data
+			await loadFX();              // populates effect list
+			await requestJson();         // updates info variables
+			await loadPalettesData();    // fills palettesData[] for previews
+			populatePalettes();          // repopulate with custom palettes now that cpalcount is known
+			if (pmt == pmtLS) populatePresets(true); // load presets from localStorage if signature matches (i.e. no device reboot)
+			else await loadPresets();    // load and populate presets
+			if (cfg.comp.css) await loadSkinCSS('skinCss');
+			if (!ws) makeWS();
+			const opt = lastinfo.opt;
+			gId("edit").style.display = (opt&0x08) ? "inline-block" : "none";
+			if (isM) {
+				// oldest first, replaced by newest
+				if (opt&0x200) artBtn("pxmb","PixelArt","/pixart.htm");
+				if (opt&0x020) artBtn("pxmb","PixelMagic","/pxmagic.htm");
+				if (opt&0x400) artBtn("pxmb","PixelForge Lite","/pixelforge.htm");
+				tooltip("#btns");
+			}
+		} catch(e) {
+			showToast("Init failed: " + e, true);
+		}
+	})();
 	resetUtil();
 
 	d.addEventListener("visibilitychange", handleVisibilityChange, false);
@@ -449,7 +512,7 @@ function presetError(empty)
 		if (bckstr.length > 10) hasBackup = true;
 	} catch (e) {}
 
-	var cn = `<div class="pres c" style="padding:8px;margin-bottom:8px;${empty?'':'cursor:pointer;'}" ${empty?'':'onclick="pmtLast=0;loadPresets();"'} title=";${empty?'':'Reload'}">`;
+	var cn = `<div class="pres c" style="padding:8px;margin-bottom:8px;${empty?'':'cursor:pointer;'}" ${empty?'':'onclick="loadPresets();"'} title=";${empty?'':'Reload'}">`;
 	if (empty)
 		cn += `You have no presets yet!`;
 	else
@@ -482,121 +545,81 @@ function restore(txt) {
 	return false;
 }
 
-function loadPresets(callback = null)
-{
-	// 1st boot (because there is a callback)
-	if (callback && pmt == pmtLS && pmt > 0) {
-		// we have a copy of the presets in local storage and don't need to fetch another one
-		populatePresets(true);
-		pmtLast = pmt;
-		callback();
-		return;
-	}
-
-	// afterwards
-	if (!callback && pmtLast > 0 && pmt == pmtLast) return;
-
-	fetch(getURL('/presets.json'), {
-		method: 'get'
-	})
-	.then(res => {
-		if (res.status=="404") return {"0":{}};
-		//if (!res.ok) showErrorToast();
-		return res.json();
-	})
-	.then(json => {
-		pJson = json;
-		pmtLast = pmt;
-		populatePresets();
-	})
-	.catch((e)=>{
-		//showToast(e, true);
-		presetError(false);
-	})
-	.finally(()=>{
-		if (callback) setTimeout(callback,99);
+async function loadPresets() {
+	return new Promise((resolve) => {
+		fetch(getURL('/presets.json'), {method: 'get'})
+		.then(res => res.status=="404" ? {"0":{}} : res.json())
+		.then(json => {
+			pJson = json;
+			populatePresets();
+			resolve();
+		})
+		.catch(() => {
+			presetError(false);
+			resolve();
+		})
 	});
 }
 
-function loadPalettes(callback = null)
-{
-	fetch(getURL('/json/palettes'), {
-		method: 'get'
-	})
-	.then((res)=>{
-		if (!res.ok) showErrorToast();
-		return res.json();
-	})
-	.then((json)=>{
-		populatePalettes(Object.entries(json)); // does not inlcude custom palettes
-		retry = false;
-	})
-	.catch((e)=>{
-		if (!retry) {
-			retry = true;
-			setTimeout(loadPalettes, 500); // retry
-		}
-		showToast(e, true);
-	})
-	.finally(()=>{
-		if (callback) callback();
-		updateUI();
+async function loadPalettes(retry=0) {
+	return new Promise((resolve) => {
+		fetch(getURL('/json/palettes'), {method: 'get'})
+		.then(res => res.ok ? res.json() : Promise.reject())
+		.then(json => {
+			lJson = Object.entries(json);
+			//populatePalettes();
+			resolve();
+		})
+		.catch((e) => {
+			if (retry<5) {
+				setTimeout(() => loadPalettes(retry+1).then(resolve), 100);
+			} else {
+				showToast(e, true);
+				resolve();
+			}
+		});
 	});
 }
 
-function loadFX(callback = null)
-{
-	fetch(getURL('/json/effects'), {
-		method: 'get'
-	})
-	.then((res)=>{
-		if (!res.ok) showErrorToast();
-		return res.json();
-	})
-	.then((json)=>{
-		populateEffects(Object.entries(json));
-		retry = false;
-	})
-	.catch((e)=>{
-		if (!retry) {
-			retry = true;
-			setTimeout(loadFX, 500); // retry
-		}
-		showToast(e, true);
-	})
-	.finally(()=>{
-		if (callback) callback();
-		updateUI();
+async function loadFX(retry=0) {
+	return new Promise((resolve) => {
+		fetch(getURL('/json/effects'), {method: 'get'})
+		.then(res => res.ok ? res.json() : Promise.reject())
+		.then(json => {
+			eJson = Object.entries(json);
+			populateEffects();
+			resolve();
+		})
+		.catch((e) => {
+			if (retry<5) {
+				setTimeout(() => loadFX(retry+1).then(resolve), 100);
+			} else {
+				showToast(e, true);
+				resolve();
+			}
+		});
 	});
 }
 
-function loadFXData(callback = null)
-{
-	fetch(getURL('/json/fxdata'), {
-		method: 'get'
-	})
-	.then((res)=>{
-		if (!res.ok) showErrorToast();
-		return res.json();
-	})
-	.then((json)=>{
-		fxdata = json||[];
-		// add default value for Solid
-		fxdata.shift()
-		fxdata.unshift(";!;");
-		retry = false;
-	})
-	.catch((e)=>{
-		fxdata = [];
-		if (!retry) {
-			retry = true;
-			setTimeout(()=>{loadFXData(loadFX);}, 500); // retry
-		}
-		showToast(e, true);
-	})
-	.finally(()=>{
-		if (callback) callback();
-		updateUI();
+async function loadFXData(retry=0) {
+	return new Promise((resolve) => {
+		fetch(getURL('/json/fxdata'), {method: 'get'})
+		.then(res => res.ok ? res.json() : Promise.reject())
+		.then(json => {
+			fxdata = json||[];
+			fxdata.shift();
+			fxdata.unshift(";!;");
+			resolve();
+		})
+		.catch((e) => {
+			fxdata = [];
+			if (retry<5) {
+				setTimeout(() => loadFXData(retry+1).then(resolve), 100);
+			} else {
+				showToast(e, true);
+				resolve();
+			}
+		});
 	});
 }
 
@@ -618,7 +641,7 @@ function populateQL()
 function populatePresets(fromls)
 {
 	if (fromls) pJson = JSON.parse(localStorage.getItem("wledP"));
-	if (!pJson) {setTimeout(loadPresets,250); return;}
+	if (!pJson) {loadPresets(); return;} // note: no await as this is a fallback that should not be needed as init function fetches pJson
 	delete pJson["0"];
 	var cn = "";
 	var arr = Object.entries(pJson).sort(cmpP);
@@ -677,6 +700,7 @@ function parseInfo(i) {
 	mw = i.leds.matrix ? i.leds.matrix.w : 0;
 	mh = i.leds.matrix ? i.leds.matrix.h : 0;
 	isM = mw>0 && mh>0;
+	// hide 2D transition styles if this is not matrix set-up
 	if (!isM) {
 		gId("filter2D").classList.add('hide');
 		qSA('#bs option[data-type="2D"]').forEach((o,i)=>{o.style.display='none';o.hidden=true;o.disabled=true;});
@@ -738,6 +762,7 @@ ${inforow("CPU clock",i.clock," MHz")}
 ${inforow("Flash size",i.flash," MB")}
 ${inforow("Flash mode",`(${i.fmode?i.fmode:'N/A'}) ${i.fspeed}`," MHz")}
 ${inforow("Filesystem",i.fs.u + "/" + i.fs.t + " kB (" +Math.round(i.fs.u*100/i.fs.t) + "%)")}
+${i.fs.sd?.type ? inforow("SD card", i.fs.sd.u + "/" + i.fs.sd.t + " MB (" +Math.round(i.fs.sd.u*100/i.fs.sd.t) + "%)"," <button class=\"btn btn-xs\" type=\"button\" onclick=\"window.location.href=getURL('/sd')\"><i class=\"icons btn-icon\">&#xe2c6;</i></button>") : ''}
 ${inforow("Environment",i.arch + " " + i.core + " (" + i.lwip + ")")}
 </table>`;
 	gId('kv').innerHTML = cn;
@@ -922,7 +947,8 @@ function populateSegments(s)
 	}
 	if (segCount == 1) {
 		gId(`segd0`).classList.add("hide"); // hide delete if only one segment
-		if (parseInt(gId("seg0bri").value)==255) gId(`segp0`).classList.add("hide");
+		// also hide power button and brightness slider if "on" and at 255
+		if (parseInt(gId("seg0bri").value)==255 && gId("seg0pwr").classList.contains("act")) gId(`segp0`).classList.add("hide");
 		// hide segment controls if there is only one segment in simplified UI
 		if (simplifiedUI) gId("segcont").classList.add("hide");
 	}
@@ -941,24 +967,24 @@ function populateSegments(s)
 	tooltip("#Segments");
 }
 
-function populateEffects(effects)
+function populateEffects()
 {
 	var html = "";
 
-	effects.shift(); // temporary remove solid
-	for (let i = 0; i < effects.length; i++) {
-		effects[i] = {
-			id: effects[i][0],
-			name:effects[i][1]
+	eJson.shift(); // temporary remove solid
+	for (let i = 0; i < eJson.length; i++) {
+		eJson[i] = {
+			id: eJson[i][0],
+			name:eJson[i][1]
 		};
 	}
-	effects.sort((a,b) => (a.name).localeCompare(b.name));
-	effects.unshift({
+	eJson.sort((a,b) => (a.name).localeCompare(b.name));
+	eJson.unshift({
 		"id": 0,
 		"name": "Solid"
 	});
 
-	for (let ef of effects) {
+	for (let ef of eJson) {
 		// add slider and color control to setFX (used by requestjson)
 		let id = ef.id;
 		let nm = ef.name+" ";
@@ -987,7 +1013,7 @@ function populateEffects(effects)
 	gId('fxlist').innerHTML=html;
 }
 
-function populatePalettes(lJson)
+function populatePalettes()
 {
 	lJson.shift(); // temporary remove default
 	lJson.sort((a,b) => (a[1]).localeCompare(b[1]));
@@ -1002,6 +1028,25 @@ function populatePalettes(lJson)
 			'setPalette',
 			`<div class="prev" style="${genPalPrevCss(pa[0])}"></div>`
 		);
+	}
+	// append custom palettes (when loading for the 1st time, previews are already loaded)
+	const allPalCount = Math.min(lastinfo.cpalcount + lastinfo.umpalcount, lastinfo.cpalmax);
+	if (allPalCount) {
+		for (let j = 0; j < allPalCount; j++) {
+			let name = "Custom " + j;
+			let rmBtn = `<i class="icons e-icon flr " id="palrm${j}" onclick="rmPal(${j})" title="Remove">&#xe037;</i>`;
+			if (j >= lastinfo.cpalcount) {
+				name = "Usermod " + (j - lastinfo.cpalcount);
+				rmBtn = "";
+			}
+			html += generateListItemHtml(
+				'palette',
+				255 - j,
+				'~ ' + name + ' ~',
+				'setPalette',
+				`<div class="prev" style="${genPalPrevCss(255 - j)}"></div>` + rmBtn
+			);
+		}
 	}
 	gId('pallist').innerHTML=html;
 }
@@ -1203,7 +1248,7 @@ function updateLen(s)
 			if (stop-start>1 && stopY-startY>1) {
 				// 2D segment
 				if (tPL) tPL.classList.remove('hide'); // unhide transpose checkbox
-				let sE = d.querySelector(`#fxlist div[data-id="${selectedFx}"]`);
+				let sE = qS(`#fxlist div[data-id="${selectedFx}"]`);
 				if (sE) {
 					let sN = sE.querySelector(".name").innerText;
 					let seg = gId(`seg${s}map2D`);
@@ -1264,12 +1309,27 @@ function updatePA()
 	}
 }
 
+function artBtn(id,title,url) {
+	let btn = cE("button");
+	btn.id = id;
+	btn.title = title;
+	btn.classList.add("btn");
+	btn.classList.add("btn-xs");
+	btn.onclick = ()=>{ window.location.href = getURL(url); };
+	btn.innerHTML = "<i class=\"icons btn-icon\">&#xe410;</i>";	//&#x1F6E0; or &#xe410;
+	const pxart = gId(id);
+	if (pxart) pxart.replaceWith(btn);
+	else {
+		gId("edit").insertAdjacentElement("afterend", btn);
+		gId("edit").insertAdjacentText("afterend", ' '); // keep formatting/button spacing
+	}
+}
+
 function updateUI()
 {
 	gId('buttonPower').className = (isOn) ? 'active':'';
 	gId('buttonNl').className = (nlA) ? 'active':'';
 	gId('buttonSync').className = (syncSend) ? 'active':'';
-	gId('pxmb').style.display = (isM) ? "inline-block" : "none";
 
 	updateSelectedFx();
 	updateSelectedPalette(selectedPal); // must be after updateSelectedFx() to un-hide color slots for * palettes
@@ -1313,11 +1373,11 @@ function updateSelectedPalette(s)
 	var selPaletteInput = parent.querySelector(`input[name="palette"][value="${s}"]`);
 	if (selPaletteInput) selPaletteInput.checked = true;
 
-	var selElement = parent.querySelector('.selected');
-	if (selElement) selElement.classList.remove('selected');
+	parent.querySelector('.selected')?.classList?.remove('selected');
 
 	var selectedPalette = parent.querySelector(`div[data-id="${s}"]`);
-	if (selectedPalette)  parent.querySelector(`div[data-id="${s}"]`).classList.add('selected');
+	if (selectedPalette) parent.querySelector(`div[data-id="${s}"]`).classList.add('selected');
+	else return;
 
 	// Display selected palette name on button in simplified UI
 	let selectedName = selectedPalette.querySelector(".name").innerText;
@@ -1374,14 +1434,11 @@ function updateSelectedFx()
 			gId("fxbtn").innerText = "Effect: " + selectedNameOnlyAscii;
 		}
 
-		// hide 2D mapping and/or sound simulation options
+		// hide 2D mapping options
 		qSA(`#segcont div[data-map="map2D"]`).forEach((seg)=>{
-			let not2Dfx = d.querySelector(`#fxlist div[data-id="${seg.dataset.fx}"] .name`).innerText.indexOf("\u25A6") < 0;
+			let not2Dfx = qS(`#fxlist div[data-id="${seg.dataset.fx}"] .name`).innerText.indexOf("\u25A6") < 0;
 			if (not2Dfx) seg.classList.remove('hide');
 			else seg.classList.add('hide');
-		});
-		qSA(`#segcont div[data-snd="si"]`).forEach((seg)=>{
-			if (selectedName.indexOf("\u266A")<0 && selectedName.indexOf("\u266B")<0) seg.classList.add('hide'); else seg.classList.remove('hide'); // also "♫ "?
 		});
 	}
 }
@@ -1409,7 +1466,7 @@ function cmpP(a, b)
 }
 
 function makeWS() {
-	if (ws || lastinfo.ws < 0) return;
+	if (ws || lastinfo.ws < 0) return; // already established or not available
 	let url = loc ? getURL('/ws').replace("http","ws") : "ws://"+window.location.hostname+"/ws";
 	ws = new WebSocket(url);
 	ws.binaryType = "arraybuffer";
@@ -1481,6 +1538,9 @@ function readState(s,command=false)
 				break;
 			case 19:
 				errstr = "A filesystem error has occured.";
+				break;
+			case 20:
+				errstr = "Not enough RAM for transition.";
 				break;
 		}
 		showToast('Error ' + s.error + ": " + errstr, true);
@@ -1556,6 +1616,7 @@ function readState(s,command=false)
 	selectedFx = i.fx;
 	redrawPalPrev(); // if any color changed (random palette did at least)
 	updateUI();
+	if (lastinfo.u) loadUmInject(s); // will call umInject(s) if already loaded
 	return true;
 }
 
@@ -1621,12 +1682,13 @@ function setEffectParameters(idx)
 		if (simplifiedUI) return;
 		let top = parseInt(getComputedStyle(gId("sliders")).height);
 		top += 5;
-		let sel = d.querySelector('#fxlist .selected');
+		let sel = qS('#fxlist .selected');
 		if (sel) sel.style.bottom = top + "px"; // we will need to remove this when unselected (in setFX())
 	}
 
 	setSelectedEffectPosition();
-	setInterval(setSelectedEffectPosition,750);
+	if (_intSSEP) clearInterval(_intSSEP);
+	_intSSEP = setInterval(setSelectedEffectPosition,750);
 	// set html color items on/off
 	var cslLabel = '';
 	var sep = '';
@@ -1676,14 +1738,12 @@ function setEffectParameters(idx)
 			paOnOff[0] = paOnOff[0].substring(0,dPos);
 		}
 		if (paOnOff.length>0 && paOnOff[0] != "!") text = paOnOff[0];
-		gId("adPal").classList.remove("hide");
-		if (lastinfo.cpalcount>0) gId("rmPal").classList.remove("hide");
+		//gId("adPal").classList.remove("hide");
 	} else {
 		// disable palette list
 		text += ' not used';
 		palw.style.display = "none";
-		gId("adPal").classList.add("hide");
-		gId("rmPal").classList.add("hide");
+		//gId("adPal").classList.add("hide");
 		// Close palette dialog if not available
 		if (palw.lastElementChild.tagName == "DIALOG") {
 			palw.lastElementChild.close();
@@ -1695,97 +1755,68 @@ function setEffectParameters(idx)
 var jsonTimeout;
 var reqsLegal = false;
 
-function requestJson(command=null)
-{
-	gId('connind').style.backgroundColor = "var(--c-y)";
-	if (command && !reqsLegal) return; // stop post requests from chrome onchange event on page restore
-	if (!jsonTimeout) jsonTimeout = setTimeout(()=>{if (ws) ws.close(); ws=null; showErrorToast()}, 3000);
-	var req = null;
-	var useWs = (ws && ws.readyState === WebSocket.OPEN);
-	var type = command ? 'post':'get';
-	if (command) {
-		command.v = true; // force complete /json/si API response
-		command.time = Math.floor(Date.now() / 1000);
-		var t = gId('tt');
-		if (t.validity.valid && command.transition==null) {
-			var tn = parseInt(t.value*10);
-			if (tn != tr) command.transition = tn;
-		}
-		//command.bs = parseInt(gId('bs').value);
-		req = JSON.stringify(command);
-		if (req.length > 1340) useWs = false; // do not send very long requests over websocket
-		if (req.length >  500 && lastinfo?.arch == "esp8266") useWs = false; // esp8266 can only handle 500 bytes
-	};
+async function requestJson(command=null, retry=0) {
+	return new Promise((resolve, reject) => {
+		gId('connind').style.backgroundColor = "var(--c-y)";
+		if (command && !reqsLegal) {resolve(); return;}
+		if (!jsonTimeout) jsonTimeout = setTimeout(()=>{if (ws) ws.close(); ws=null; showErrorToast();}, 3000);
 
-	if (useWs) {
-		ws.send(req?req:'{"v":true}');
-		return;
-	}
-
-	fetch(getURL('/json/si'), {
-		method: type,
-		headers: {"Content-Type": "application/json; charset=UTF-8"},
-		body: req
-	})
-	.then(res => {
-		clearTimeout(jsonTimeout);
-		jsonTimeout = null;
-		if (!res.ok) showErrorToast();
-		return res.json();
-	})
-	.then(json => {
-		lastUpdate = new Date();
-		clearErrorToast(3000);
-		gId('connind').style.backgroundColor = "var(--c-g)";
-		if (!json) { showToast('Empty response', true); return; }
-		if (json.success) return;
-		if (json.info) {
-			let i = json.info;
-			let loadCustomPalettes = isEmpty(lastinfo);
-			parseInfo(i);
-			if (loadCustomPalettes) {
-				// append custom palettes (when loading for the 1st time, previews are already loaded)
-				if (!isEmpty(i) && i.cpalcount) {
-					for (let j = 0; j<i.cpalcount; j++) {
-						let div = d.createElement("div");
-						gId('pallist').appendChild(div);
-						div.outerHTML = generateListItemHtml(
-							'palette',
-							255-j,
-							'~ Custom '+j+' ~',
-							'setPalette',
-							`<div class="prev" style="${genPalPrevCss(255-j)}"></div>`
-						);
-					}
-				}
-				if (i.cpalcount>0) gId("rmPal").classList.remove("hide");
-				else                gId("rmPal").classList.add("hide");
+		var useWs = (ws && ws.readyState === WebSocket.OPEN);
+		var req = null;
+		if (command) {
+			command.v = true;
+			command.time = Math.floor(Date.now() / 1000);
+			var t = gId('tt');
+			if (t && t.validity.valid && command.transition==null) {
+				var tn = parseInt(t.value*10);
+				if (tn != tr) command.transition = tn;
 			}
-			if (isInfo) populateInfo(i);
-			if (simplifiedUI) simplifyUI();
+			req = JSON.stringify(command);
+			if (req.length > 1340) useWs = false;
+			if (req.length > 500 && lastinfo && lastinfo.arch == "esp8266") useWs = false;
 		}
-		var s = json.state ? json.state : json;
-		if (!readState(s)) {
-			setTimeout(requestJson,250);
+
+		if (useWs) {
+			ws.send(req?req:'{"v":true}');
+			resolve();
 			return;
 		}
 
-		//load presets and open websocket sequentially
-		if (!pJson || isEmpty(pJson)) setTimeout(()=>{
-			loadPresets(()=>{
-				wsRpt = 0;
-				if (!(ws?.readyState === WebSocket.OPEN)) makeWS();
-			});
-		},25);
-		reqsLegal = true;
-		retry = false;
-	})
-	.catch((e)=>{
-		if (!retry) {
-			retry = true;
-			setTimeout(requestJson,500);
-		}
-		showToast(e, true);
+		fetch(getURL('/json/si'), {
+			method: command ? 'post' : 'get',
+			headers: {"Content-Type": "application/json; charset=UTF-8"},
+			body: req
+		})
+		.then(res => {
+			clearTimeout(jsonTimeout);
+			jsonTimeout = null;
+			return res.ok ? res.json() : Promise.reject();
+		})
+		.then(json => {
+			lastUpdate = new Date();
+			clearErrorToast(3000);
+			gId('connind').style.backgroundColor = "var(--c-g)";
+			if (!json) { showToast('Empty response', true); resolve(); return; }
+			if (json.success) {resolve(); return;}
+			if (json.info) {
+				parseInfo(json.info);
+				if (isInfo) populateInfo(json.info);
+				if (simplifiedUI) simplifyUI();
+			}
+			var s = json.state ? json.state : json;
+			readState(s);
+
+			reqsLegal = true;
+			resolve();
+		})
+		.catch((e)=>{
+			if (retry<10) {
+				setTimeout(() => requestJson(command,retry+1).then(resolve).catch(reject), retry*50);
+			} else {
+				showToast(e, true);
+				resolve();
+			}
+		});
 	});
 }
 
@@ -1904,11 +1935,12 @@ function makeSeg()
 					`<td><input class="segn" id="seg${lu}eY" type="number" min="0" max="${mh}" value="${isM?mh:1}" oninput="updateLen(${lu})" onkeydown="segEnter(${lu})"></td>`+
 				`</tr>`+
 			`</table>`+
-			`<div class="h" id="seg${lu}len">${ledCount - ns} LEDs</div>`+
+			`<div class="h" id="seg${lu}len"></div>`+
 			`<div class="c"><button class="btn btn-p" onclick="resetUtil()">Cancel</button></div>`+
 		`</div>`+
 	`</div>`;
 	gId('segutil').innerHTML = cn;
+	updateLen(lu);
 }
 
 function resetUtil(off=false)
@@ -2128,7 +2160,7 @@ function makePUtil()
 	p.innerHTML = `<div class="presin expanded">${makeP(0)}</div>`;
 	let pTx = gId('p0txt');
 	pTx.focus();
-	pTx.value = d.querySelector(`#fxlist div[data-id="${selectedFx}"] .name`).innerText.replace(/[^\x20-\x7F]/g, "").trim(); // remove non-ascii chars
+	pTx.value = qS(`#fxlist div[data-id="${selectedFx}"] .name`).innerText.replace(/[^\x20-\x7F]/g, "").trim(); // remove non-ascii chars
 	pTx.select();
 	p.scrollIntoView({
 		behavior: 'smooth',
@@ -2429,9 +2461,9 @@ function tglFreeze(s=null)
 function setFX(ind = null)
 {
 	if (ind === null) {
-		ind = parseInt(d.querySelector('#fxlist input[name="fx"]:checked').value);
+		ind = parseInt(qS('#fxlist input[name="fx"]:checked').value);
 	} else {
-		d.querySelector(`#fxlist input[name="fx"][value="${ind}"]`).checked = true;
+		qS(`#fxlist input[name="fx"][value="${ind}"]`).checked = true;
 	}
 
 	// Close effect dialog in simplified UI
@@ -2446,9 +2478,9 @@ function setFX(ind = null)
 function setPalette(paletteId = null)
 {
 	if (paletteId === null) {
-		paletteId = parseInt(d.querySelector('#pallist input[name="palette"]:checked').value);
+		paletteId = parseInt(qS('#pallist input[name="palette"]:checked').value);
 	} else {
-		d.querySelector(`#pallist input[name="palette"][value="${paletteId}"]`).checked = true;
+		qS(`#pallist input[name="palette"][value="${paletteId}"]`).checked = true;
 	}
 
 	// Close palette dialog in simplified UI
@@ -2464,6 +2496,25 @@ function setBri()
 {
 	var obj = {"bri": parseInt(gId('sliderBri').value)};
 	requestJson(obj);
+}
+
+function rmPal(index = true) {
+	event.preventDefault();
+	event.stopPropagation();
+	if (typeof index === "number") {
+		if (gId(`palrm${index}`).style.color !== "red") {
+			gId(`palrm${index}`).style.color = "red";
+			return;
+		}
+	}
+	palettesData = null;
+	localStorage.removeItem('wledPalx');
+	(async ()=>{
+		await requestJson({rmcpal:index});
+		//await loadPalettes();
+		await loadPalettesData();
+		populatePalettes();
+	})();
 }
 
 function setSpeed()
@@ -2581,7 +2632,7 @@ function saveP(i,pl)
 	}
 	populatePresets();
 	resetPUtil();
-	setTimeout(()=>{pmtLast=0; loadPresets();}, 750); // force reloading of presets
+	setTimeout(loadPresets, 750); // force reloading of presets
 }
 
 function testPl(i,bt) {
@@ -2838,6 +2889,7 @@ function rSegs()
 	cnfrS = false;
 	bt.style.color = "var(--c-f)";
 	bt.innerHTML = "Reset segments";
+	/* old way, didn't respect Make segments for each output
 	var obj = {"seg":[{"start":0,"stop":ledCount,"sel":true}]};
 	if (isM) {
 		obj.seg[0].stop = mw;
@@ -2846,57 +2898,58 @@ function rSegs()
 	}
 	for (let i=1; i<=lSeg; i++) obj.seg.push({"stop":0});
 	requestJson(obj);
+	*/
+	requestJson({"seg":"r"});
 }
 
-function loadPalettesData(callback = null)
-{
-	if (palettesData) return;
-	const lsKey = "wledPalx";
-	var lsPalData = localStorage.getItem(lsKey);
-	if (lsPalData) {
-		try {
-			var dp = JSON.parse(lsPalData);
-			if (isObj(dp?.p)) {
-				palettesData = dp.p;
-				if (callback) callback();
-				return;
-			}
-		} catch (e) {}
-	}
 
-	palettesData = {};
-	getPalettesData(0, ()=>{
-		localStorage.setItem(lsKey, JSON.stringify({
-			"p": palettesData
-		}));
-		redrawPalPrev();
-		if (callback) setTimeout(callback, 99);
+function loadPalettesData() {
+	return new Promise((resolve) => {
+		if (palettesData) return resolve(); // already loaded
+		var lsPalData = localStorage.getItem("wledPalx");
+		if (lsPalData) {
+			try {
+				let s = JSON.parse(lsPalData);
+				if (s && s.vid == lastinfo.vid && s.count == lastinfo.palcount) {
+					palettesData = s.p;
+					redrawPalPrev();
+					resolve();
+					return;
+				}
+			} catch (e) {}
+		}
+
+		palettesData = {};
+		getPalettesData(0, () => {
+			localStorage.setItem("wledPalx", JSON.stringify({
+				p: palettesData,
+				vid: lastinfo.vid,
+				count: lastinfo.palcount
+			}));
+			redrawPalPrev();
+			resolve();
+		});
 	});
 }
 
-function getPalettesData(page, callback)
-{
-	fetch(getURL(`/json/palx?page=${page}`), {
-		method: 'get'
-	})
-	.then(res => {
-		if (!res.ok) showErrorToast();
-		return res.json();
-	})
+function getPalettesData(page, callback, retry=0) {
+	fetch(getURL(`/json/palx?page=${page}`), {method: 'get'})
+	.then(res => res.ok ? res.json() : Promise.reject())
 	.then(json => {
-		retry = false;
 		palettesData = Object.assign({}, palettesData, json.p);
-		if (page < json.m) setTimeout(()=>{ getPalettesData(page + 1, callback); }, 75);
+		if (page < json.m) getPalettesData(page + 1, callback);
 		else callback();
 	})
 	.catch((error)=>{
-		if (!retry) {
-			retry = true;
-			setTimeout(()=>{getPalettesData(page,callback);}, 500); // retry
+		if (retry<5) {
+			setTimeout(()=>{ getPalettesData(page, callback, retry+1); }, 100);
+		} else {
+			showToast(error, true);
+			callback();
 		}
-		showToast(error, true);
 	});
 }
+
 /*
 function hideModes(txt)
 {
@@ -2913,10 +2966,10 @@ function search(field, listId = null) {
 	field.nextElementSibling.style.display = (field.value !== '') ? 'block' : 'none';
 	if (!listId) return;
 
-	const search = field.value !== '';
+	const find = field.value !== '';
 
 	// clear filter if searching in fxlist
-	if (listId === 'fxlist' && search) {
+	if (listId === 'fxlist' && find) {
 		qSA("#filters input[type=checkbox]").forEach((e) => { e.checked = false; });
 	}
 
@@ -2930,7 +2983,8 @@ function search(field, listId = null) {
 		const listItemName = listItem.querySelector('.name').innerText.toUpperCase().replace(/[^\x20-\x7F]/g, ""); // ASCII only
 		const searchIndex = listItemName.indexOf(field.value.toUpperCase());
 		listItem.dataset.searchIndex = searchIndex < 0 ? Number.MAX_SAFE_INTEGER : searchIndex;
-		if ((searchIndex < 0) && !listItem.classList.contains("selected")) {
+		let m = listItem.dataset?.opt?.split(";")?.slice(3,4)[0]; // flags
+		if ((searchIndex < 0 && !listItem.classList.contains("selected")) || (!has2D && m?.includes('2') && !m?.includes('1'))) {
 			listItem.classList.add('hide');
 		} else {
 			listItem.classList.remove('hide');
@@ -2963,7 +3017,7 @@ function search(field, listId = null) {
 
 	// scroll to first search result
 	const firstVisibleItem = sortedListItems.find(item => item.style.display !== 'none' && !item.classList.contains('sticky') && !item.classList.contains('selected'));
-	if (firstVisibleItem && search) {
+	if (firstVisibleItem && find) {
 		firstVisibleItem.scrollIntoView({ behavior: "instant", block: "center" });
 	}
 }
@@ -3052,16 +3106,18 @@ function formatArr(pl) {
 
 function expand(i)
 {
-	var seg = i<100 ? gId('seg' +i) : gId(`p${i-100}o`);
-	let ps = gId("pcont").children; // preset wrapper
-	if (i>100) for (let p of ps) { p.classList.remove('selected'); if (p!==seg) p.classList.remove('expanded'); } // collapse all other presets & remove selected
-
-	seg.classList.toggle('expanded');
-
+	let s = gId('seg'+i);
 	// presets
-	if (i >= 100) {
-		var p = i-100;
-		if (seg.classList.contains('expanded')) {
+	if (i > 100) {
+		let p = i-100;
+		let pN = s.parentNode; // we need parent node (<div id="pXXo">) for presets
+		pN.classList.toggle('expanded');
+		// collapse all other presets & remove selected
+		for (let c of gId("pcont").children) {
+			c.classList.remove('selected');
+			if (c !== pN) c.classList.remove('expanded');
+		}
+		if (pN.classList.contains('expanded')) {
 			if (isPlaylist(p)) {
 				plJson[p] = pJson[p].playlist;
 				// make sure all keys are present in plJson[p]
@@ -3069,24 +3125,26 @@ function expand(i)
 				if (isNaN(plJson[p].repeat)) plJson[p].repeat = 0;
 				if (!plJson[p].r) plJson[p].r = false;
 				if (isNaN(plJson[p].end)) plJson[p].end = 0;
-				gId('seg' +i).innerHTML = makeP(p,true);
+				s.innerHTML = makeP(p,true);
 				refreshPlE(p);
 			} else {
-				gId('seg' +i).innerHTML = makeP(p);
+				s.innerHTML = makeP(p);
 			}
-			var papi = papiVal(p);
+			let papi = papiVal(p);
 			gId(`p${p}api`).value = papi;
 			if (papi.indexOf("Please") == 0) gId(`p${p}cstgl`).checked = false;
 			tglCs(p);
 			gId('putil').classList.remove('staybot');
 		} else {
 			updatePA();
-			gId('seg' +i).innerHTML = "";
+			s.innerHTML = "";
 			gId('putil').classList.add('staybot');
 		}
+	} else {
+		s.classList.toggle('expanded');
 	}
 
-	seg.scrollIntoView({
+	s.scrollIntoView({
 		behavior: 'smooth',
 		block: 'center'
 	});
@@ -3100,7 +3158,7 @@ function unfocusSliders()
 }
 
 // sliding UI
-const _C = d.querySelector('.container'), N = 4;
+const _C = qS('.container'), N = 4;
 
 let iSlide = 0, x0 = null, scrollS = 0, locked = false;
 
@@ -3200,10 +3258,12 @@ function mergeDeep(target, ...sources)
 function tooltip(cont=null)
 {
 	qSA((cont?cont+" ":"")+"[title]").forEach((element)=>{
+		if (element.getAttribute('data-lsnr') === 'true') return; // tooltip already added
+		element.setAttribute("data-lsnr", 'true');
 		element.addEventListener("pointerover", ()=>{
 			// save title
 			element.setAttribute("data-title", element.getAttribute("title"));
-			const tooltip = d.createElement("span");
+			const tooltip = cE("span");
 			tooltip.className = "tooltip";
 			tooltip.textContent = element.getAttribute("title");
 
@@ -3241,7 +3301,7 @@ function simplifyUI() {
 	// Create dropdown dialog
 	function createDropdown(id, buttonText, dialogElements = null) {
 		// Create dropdown dialog
-		const dialog = document.createElement("dialog");
+		const dialog = cE("dialog");
 		// Move every dialogElement to the dropdown dialog or if none are given, move all children of the element with the given id
 		if (dialogElements) {
 			dialogElements.forEach((e) => {
@@ -3254,7 +3314,7 @@ function simplifyUI() {
 		}
 
 		// Create button for the dropdown
-		const btn = document.createElement("button");
+		const btn = cE("button");
 		btn.id = id + "btn";
 		btn.classList.add("btn");
 		btn.innerText = buttonText;
@@ -3302,7 +3362,7 @@ function simplifyUI() {
 
 	// Hide palette label
 	gId("pall").style.display = "none";
-	gId("Colors").insertBefore(document.createElement("br"), gId("pall"));
+	gId("Colors").insertBefore(cE("br"), gId("pall"));
 	// Hide effect label
 	gId("modeLabel").style.display = "none";
 

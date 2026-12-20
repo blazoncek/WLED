@@ -34,20 +34,23 @@ void initDMX();
 void handleDMX();
 
 //e131.cpp
+void handleDDPPacket(e131_packet_t* p, IPAddress clientIP, byte protocol);
+#ifndef WLED_USE_DDP_ONLY
 void handleE131Packet(e131_packet_t* p, IPAddress clientIP, byte protocol);
+#endif
 
 //file.cpp
 bool handleFileRead(AsyncWebServerRequest*, String path);
 bool writeObjectToFileUsingId(const char* file, uint16_t id, const JsonDocument* content);
 bool writeObjectToFile(const char* file, const char* key, const JsonDocument* content);
-bool readObjectFromFileUsingId(const char* file, uint16_t id, JsonDocument* dest, const JsonDocument* filter = nullptr);
-bool readObjectFromFile(const char* file, const char* key, JsonDocument* dest, const JsonDocument* filter = nullptr);
+bool readJSONFromFile(const char* file, JsonDocument* dest, const JsonDocument* filter = nullptr);
+bool readObjectFromFileUsingId(const char* file, uint16_t id, JsonDocument* dest);
+bool readObjectFromFile(const char* file, const char* key, JsonDocument* dest);
 void updateFSInfo();
-void closeFile();
 inline bool writeObjectToFileUsingId(const String &file, uint16_t id, const JsonDocument* content) { return writeObjectToFileUsingId(file.c_str(), id, content); };
 inline bool writeObjectToFile(const String &file, const char* key, const JsonDocument* content) { return writeObjectToFile(file.c_str(), key, content); };
-inline bool readObjectFromFileUsingId(const String &file, uint16_t id, JsonDocument* dest, const JsonDocument* filter = nullptr) { return readObjectFromFileUsingId(file.c_str(), id, dest); };
-inline bool readObjectFromFile(const String &file, const char* key, JsonDocument* dest, const JsonDocument* filter = nullptr) { return readObjectFromFile(file.c_str(), key, dest); };
+inline bool readObjectFromFileUsingId(const String &file, uint16_t id, JsonDocument* dest) { return readObjectFromFileUsingId(file.c_str(), id, dest); };
+inline bool readObjectFromFile(const String &file, const char* key, JsonDocument* dest) { return readObjectFromFile(file.c_str(), key, dest); };
 bool initFS();
 
 //hue.cpp
@@ -57,6 +60,18 @@ void onHueError(void* arg, AsyncClient* client, int8_t error);
 void onHueConnect(void* arg, AsyncClient* client);
 void sendHuePoll();
 void onHueData(void* arg, AsyncClient* client, void *data, size_t len);
+
+//image_loader.cpp
+#ifdef WLED_ENABLE_GIF
+class Segment;
+bool fileSeekCallback(unsigned long position);
+unsigned long filePositionCallback(void);
+int fileReadCallback(void);
+int fileReadBlockCallback(void * buffer, int numberOfBytes);
+int fileSizeCallback(void);
+byte renderImageToSegment(Segment &seg);
+void endImagePlayback(Segment* seg);
+#endif
 
 //improv.cpp
 enum ImprovRPCType {
@@ -118,8 +133,7 @@ void handleNightlight();
 
 #ifdef WLED_ENABLE_LOXONE
 //lx_parser.cpp
-bool parseLx(int lxValue, byte* rgbw);
-void parseLxJson(int lxValue, byte segId, bool secondary);
+bool parseLx(int lxValue, CRGBA &rgbw);
 #endif
 
 //mqtt.cpp
@@ -130,8 +144,7 @@ void publishMqtt();
 String getTZNamesJSONString();
 void handleTime();
 void handleNetworkTime();
-void sendNTPPacket();
-bool checkNTPResponse();
+time_t getLocalTimeFromUTC(time_t utcTime);
 void updateLocalTime();
 void getTimeString(char* out);
 bool checkCountdown();
@@ -139,12 +152,37 @@ void setCountdown();
 byte weekdayMondayFirst();
 void checkTimers();
 void calculateSunriseAndSunset();
+time_t getSunrise();
+time_t getSunset();
 void setTimeFromAPI(uint32_t timein);
+
+constexpr uint8_t TH_SUNRISE = 255;
+constexpr uint8_t TH_SUNSET = 254;
+
+struct Timer {
+  uint8_t preset;
+  uint8_t hour;
+  int8_t minute;
+  uint8_t weekdays;
+  uint8_t monthStart;
+  uint8_t monthEnd;
+  uint8_t dayStart;
+  uint8_t dayEnd;
+  inline bool isEnabled() const { return (weekdays & 0x01) && (preset != 0); }
+  inline bool isSunrise() const { return hour == TH_SUNRISE; }
+  inline bool isSunset() const { return hour == TH_SUNSET; }
+  inline bool isRegular() const { return hour < TH_SUNSET; }
+  Timer() : preset(0), hour(0), minute(0), weekdays(255), monthStart(1), monthEnd(12), dayStart(1), dayEnd(31) {}
+  Timer(uint8_t p, uint8_t h, int8_t m, uint8_t wd, uint8_t ms = 1, uint8_t me = 12, uint8_t ds = 1, uint8_t de = 31)
+    : preset(p), hour(h), minute(m), weekdays(wd), monthStart(ms), monthEnd(me), dayStart(ds), dayEnd(de) {}
+};
+
+void addTimer(uint8_t preset, uint8_t hour, int8_t minute, uint8_t weekdays,
+              uint8_t monthStart = 1, uint8_t monthEnd = 12, uint8_t dayStart = 1, uint8_t dayEnd = 31);
+void clearTimers();
 
 //overlay.cpp
 void handleOverlayDraw();
-void _overlayAnalogCountdown();
-void _overlayAnalogClock();
 
 //playlist.cpp
 void shufflePlaylist();
@@ -159,7 +197,7 @@ bool presetNeedsSaving();
 void initPresetsFile();
 void handlePresets();
 bool applyPreset(byte index, byte callMode = CALL_MODE_DIRECT_CHANGE);
-bool applyPresetFromPlaylist(byte index);
+bool doApplyPreset(uint8_t index, uint8_t callMode);
 void applyPresetWithFallback(uint8_t presetID, uint8_t callMode, uint8_t effectID = 0, uint8_t paletteID = 0);
 inline bool applyTemporaryPreset() {return applyPreset(255);};
 void savePreset(byte index, const char* pname = nullptr, JsonObject saveobj = JsonObject());
@@ -265,41 +303,32 @@ uint32_t hw_random(uint32_t lowerlimit, uint32_t upperlimit);
 //template <typename T> T hw_random(T lowerlimit, T upperlimit) { return static_cast<T>(hw_random((uint32_t)lowerlimit, (uint32_t)upperlimit)); }
 
 // memory allocation wrappers
-extern "C" {
-  #if defined(BOARD_HAS_PSRAM)
-  void *p_malloc(size_t);           // prefer PSRAM over DRAM
-  void *p_calloc(size_t, size_t);   // prefer PSRAM over DRAM
-  void *p_realloc(void *, size_t);  // prefer PSRAM over DRAM
-  inline void p_free(void *ptr) { heap_caps_free(ptr); }
-  #else
-  #define p_malloc d_malloc
-  #define p_calloc d_calloc
-  #define p_realloc d_realloc
-  #define p_free d_free
-  #endif
-  void *d_malloc(size_t);           // prefer DRAM over PSRAM
-  void *d_calloc(size_t, size_t);   // prefer DRAM over PSRAM
-  void *d_realloc(void *, size_t);  // prefer DRAM over PSRAM
-  #ifdef ESP8266
-  inline void d_free(void *ptr) { free(ptr); }
-  #else
-  inline void d_free(void *ptr) { heap_caps_free(ptr); }
-  #endif
-}
-#ifndef ESP8266
-inline size_t getFreeHeapSize() { return heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT); } // returns free heap (ESP.getFreeHeap() can include other memory types)
-inline size_t getContiguousFreeHeap() { return heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT); } // returns largest contiguous free block
-#else
+#define p_malloc d_malloc //legacy
+#define p_calloc d_calloc //legacy
+#define p_realloc d_realloc //legacy
+#define p_free d_free //legacy
+#ifdef ESP8266
+#define d_malloc malloc
+#define d_calloc calloc
+#define d_realloc realloc
+#define d_free free
 inline size_t getFreeHeapSize() { return ESP.getFreeHeap(); } // returns free heap
-inline size_t getContiguousFreeHeap() { return ESP.getMaxFreeBlockSize(); } // returns largest contiguous free block
+inline size_t getContinuousFreeHeap() { return ESP.getMaxFreeBlockSize(); } // returns largest continuous free block
+#else
+extern "C" {
+  void *d_malloc(size_t);
+  void *d_calloc(size_t, size_t);
+  void *d_realloc(void *, size_t);
+  inline void d_free(void *ptr) { heap_caps_free(ptr); }
+}
+inline size_t getFreeHeapSize() { return heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT); } // returns free heap (ESP.getFreeHeap() can include other memory types)
+inline size_t getContinuousFreeHeap() { return heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT); } // returns largest continuous free block
 #endif
-#define BFRALLOC_NOBYTEACCESS    (1 << 0) // ESP32 has 32bit accessible DRAM (usually ~50kB free) that must not be byte-accessed
-#define BFRALLOC_PREFER_DRAM     (1 << 1) // prefer DRAM over PSRAM
-#define BFRALLOC_ENFORCE_DRAM    (1 << 2) // use DRAM only, no PSRAM
-#define BFRALLOC_PREFER_PSRAM    (1 << 3) // prefer PSRAM over DRAM
-#define BFRALLOC_ENFORCE_PSRAM   (1 << 4) // use PSRAM if available, otherwise fall back to DRAM
-#define BFRALLOC_CLEAR           (1 << 5) // clear allocated buffer after allocation
 void *allocate_buffer(size_t size, uint32_t type);
+// preloading PSRAM buffers into cache is only reasonable on S2 & S3
+#if defined(BOARD_HAS_PSRAM) && (defined(CONFIG_IDF_TARGET_ESP32S2) || defined(CONFIG_IDF_TARGET_ESP32S3))
+void preload_psram_buffer(void* psram_buf, size_t buf_size);
+#endif
 
 // RAII guard class for the JSON Buffer lock
 // Modeled after std::lock_guard

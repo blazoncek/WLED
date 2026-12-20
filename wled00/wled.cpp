@@ -21,17 +21,34 @@ WLED::WLED()
 }
 
 // turns all LEDs off and restarts ESP
-void WLED::reset()
+void WLED::reset(bool factory)
 {
   briT = 0;
+  BusManager::clear();
+  BusManager::show();
+  #ifdef WLED_ENABLE_AOTA
+  if (aOtaEnabled) ArduinoOTA.end();
+  #endif
+  if (mDNSenabled) MDNS.end();
+  #ifdef ARDUINO_ARCH_ESP32
+  if (sdCard) SD.end();
+  #endif
   #ifdef WLED_ENABLE_WEBSOCKETS
   ws.closeAll(1012);
   #endif
+
   unsigned long dly = millis() + 450;
-  while (millis() < dly) {
-    yield();        // enough time to send response to client
+  while (millis() < dly) yield();   // enough time to send response to client
+
+  if (factory) {
+    DEBUG_PRINTLN(F("Factory reset."));
+    WLED_FS.format();               // erase file system
+    WiFi.disconnect(true, true);    // erase stored WiFi credentials
+    #ifdef ARDUINO_ARCH_ESP32
+    WiFi.eraseAP();
+    #endif
   }
-  applyBri();
+
   DEBUG_PRINTLN(F("WLED RESET"));
   ESP.restart();
 }
@@ -81,11 +98,21 @@ void WLED::loop()
 
   yield();
   handleButton();
+  #ifdef WLED_DEBUG
+  unsigned long irMillis = millis();
+  #endif
   #ifndef WLED_DISABLE_INFRARED
   handleIR();
   #endif
+  #ifdef WLED_DEBUG
+  unsigned long remoteMillis = millis();
+  irMillis = remoteMillis - irMillis;
+  #endif
   #ifndef WLED_DISABLE_ESPNOW
   handleRemote();
+  #endif
+  #ifdef WLED_DEBUG
+  remoteMillis = millis() - remoteMillis;
   #endif
   #ifndef WLED_DISABLE_ALEXA
   handleAlexa();
@@ -94,10 +121,12 @@ void WLED::loop()
   //handle still pending interface update
   updateInterfaces(interfaceUpdateCallMode);
 
-  if (doCloseFile) {
-    closeFile();
+  if (!presetNeedsSaving()) {
+    handlePlaylist();
     yield();
   }
+  handlePresets();
+  yield();
 
   #if defined(WLED_DEBUG) && defined(WLED_DEBUG_STATS)
   stripMillis = millis();
@@ -106,7 +135,7 @@ void WLED::loop()
   {
     if (apActive) dnsServer.processNextRequest();
     #ifdef WLED_ENABLE_AOTA
-    if (Network.isConnected() && aOtaEnabled && !otaLock && correctPIN) ArduinoOTA.handle();
+    if (WLED_CONNECTED && aOtaEnabled && !otaLock && correctPIN) ArduinoOTA.handle();
     #endif
     handleBrightness(); // WARLS/Adalight/realtime handles its own brightness (does not use transtion/fade)
     handleNightlight();
@@ -116,13 +145,6 @@ void WLED::loop()
     handleHue();
     yield();
     #endif
-
-    if (!presetNeedsSaving()) {
-      handlePlaylist();
-      yield();
-    }
-    handlePresets();
-    yield();
 
     if (!offMode || strip.isOffRefreshRequired() || strip.needsUpdate())
       strip.service();
@@ -147,8 +169,8 @@ void WLED::loop()
   //millis() rolls over every 50 days
   if (lastMqttReconnectAttempt > millis()) {
     rolloverMillis++;
-    lastMqttReconnectAttempt = 0;
-    ntpLastSyncTime = NTP_NEVER;  // force new NTP query
+    lastMqttReconnectAttempt = 0UL;
+    ntpNextSyncTime = 0UL;  // force new NTP query
     strip.restartRuntime();
   }
   if (millis() - lastMqttReconnectAttempt > 30000 || lastMqttReconnectAttempt == 0) { // lastMqttReconnectAttempt==0 forces immediate broadcast
@@ -194,31 +216,46 @@ void WLED::loop()
   if (doInit) {
     bool aligned = strip.checkSegmentAlignment(); //see if old segments match old bus(ses)
     if (doInit & INIT_BUS) {
-      doInit &= ~INIT_BUS;
       DEBUG_PRINTLN(F("Re-init busses."));
       strip.finalizeInit(); // will create buses and also load default ledmap if present (fixing 2D if needed)
       doSerializeConfig = true;
     }
     if (doInit & INIT_2D) {
       // 2D needs to be reinitilaised if configuration was changed
-      doInit &= ~INIT_2D;
       DEBUG_PRINTLN(F("Re-init 2D."));
       unsigned oldLen = strip.getLengthTotal();
       strip.deserializeMap(); // (re)load default ledmap (will also setUpMatrix() if ledmap does not exist)
       if (oldLen != strip.getLengthTotal()) strip.reallocatePixelBuffer();  // fix for wled#5669
     }
-    if (aligned) strip.makeAutoSegments();
-    else strip.fixInvalidSegments();
+    if (doInit & (INIT_BUS | INIT_2D)) {
+      //doInit &= ~(INIT_BUS | INIT_2D);
+      if (aligned) strip.makeAutoSegments();
+      else strip.fixInvalidSegments();
+    }
+    if (doInit & INIT_UDP) {
+      DEBUG_PRINTLN(F("Re-init UDP."));
+      //doInit &= ~INIT_UDP;
+      udpConnected = notifierUdp.begin(udpPort);      // no need to do stop(); can do begin() multiple times
+      udp2Connected = notifier2Udp.begin(udpPort2);   // no need to do stop(); can do begin() multiple times
+      #ifndef WLED_USE_DDP_ONLY
+      e131.end();  // call end to clean possible bind to IP address
+      e131.begin(e131Multicast, e131Port, e131Universe, E131_MAX_UNIVERSE_COUNT);
+      #endif
+    }
+    doInit = 0;
   }
   // new ledmap was requested via JSON
   if (loadLedmap >= 0) {
-    unsigned oldLen = strip.getLengthTotal();
-    strip.deserializeMap(loadLedmap);
-    if (oldLen != strip.getLengthTotal()) strip.reallocatePixelBuffer(); // fix for wled#5669
+    if (currentLedmap != loadLedmap) {
+      unsigned oldLen = strip.getLengthTotal();
+      strip.deserializeMap(loadLedmap);
+      strip.fixInvalidSegments(); // if 1D or 2D ledmap changed strip dimensions we need to fix segments (switching form 2D to 1D or reloading of default 2D ledmap)
+      if (oldLen != strip.getLengthTotal()) strip.reallocatePixelBuffer(); // fix for wled#5669
+    }
     loadLedmap = -1;
   }
   yield();
-  if (doSerializeConfig && !doReboot) serializeConfig();
+  if (doSerializeConfig) serializeConfig();
 
   yield();
   handleWs();
@@ -248,11 +285,14 @@ void WLED::loop()
 #if defined(WLED_DEBUG) && defined(WLED_DEBUG_STATS)
   unsigned long now = millis();
   loopMillis = now - loopMillis;
-  //if (loopMillis > 30) {
-  //  DEBUG_PRINTF_P(PSTR(" Loop took %lums.\n"),     loopMillis);
-  //  DEBUG_PRINTF_P(PSTR(" Usermods took %lums.\n"), usermodMillis);
-  //  DEBUG_PRINTF_P(PSTR(" Strip took %lums.\n"),    stripMillis);
-  //}
+  if (loopMillis - stripMillis - usermodMillis > 30) {
+    DEBUG_PRINTLN(F("---- loop() stalled ----"));
+    DEBUG_PRINTF_P(PSTR("Loop took %lums.\n"),     loopMillis);
+    DEBUG_PRINTF_P(PSTR("IR took %lums.\n"),       irMillis);
+    DEBUG_PRINTF_P(PSTR("Remote took %lums.\n"),   remoteMillis);
+    DEBUG_PRINTF_P(PSTR("Usermods took %lums.\n"), usermodMillis);
+    DEBUG_PRINTF_P(PSTR("Strip took %lums.\n"),    stripMillis);
+  }
   avgLoopMillis += loopMillis;
   if (loopMillis > maxLoopMillis) maxLoopMillis = loopMillis;
   if (WiFi.status() != lastWifiState) wifiStateChangedTime = now;
@@ -268,23 +308,51 @@ void WLED::loop()
     DEBUG_PRINTLN(F("---DEBUG INFO---"));
     DEBUG_PRINTF_P(PSTR("Runtime: %lus\n"),  now/1000);
     DEBUG_PRINTF_P(PSTR("Unix time: %u,%03u\n"), toki.getTime().sec, toki.getTime().ms);
-    DEBUG_PRINTF_P(PSTR("Free heap/contiguous: %u/%u\n"), getFreeHeapSize(), getContiguousFreeHeap());
+  #if defined(ARDUINO_ARCH_ESP32) && ESP_IDF_VERSION_MAJOR >= 4
+    // Internal DRAM (standard 8-bit accessible heap)
+    DEBUG_PRINTF_P(PSTR("DRAM 8-bit:   Total: %7u | Free: %7u | Largest: %7u (bytes)\n")
+    , heap_caps_get_total_size(MALLOC_CAP_8BIT | MALLOC_CAP_INTERNAL)
+    , heap_caps_get_free_size(MALLOC_CAP_8BIT | MALLOC_CAP_INTERNAL)
+    , heap_caps_get_largest_free_block(MALLOC_CAP_8BIT | MALLOC_CAP_INTERNAL)
+    );
     #if defined(CONFIG_IDF_TARGET_ESP32)
-    int dram32_free = heap_caps_get_free_size(MALLOC_CAP_32BIT|MALLOC_CAP_INTERNAL) - getFreeHeapSize();
-    DEBUG_PRINTF_P(PSTR("Free 32bit-heap: %d\n"), dram32_free);
+    // 32-bit DRAM (not byte accessible, only available on ESP32)
+    DEBUG_PRINTF_P(PSTR("DRAM 32-bit:  Total: %7u | Free: %7u | Largest: %7u (bytes)\n")
+    , heap_caps_get_total_size(MALLOC_CAP_32BIT)
+    , heap_caps_get_free_size(MALLOC_CAP_32BIT)
+    , heap_caps_get_largest_free_block(MALLOC_CAP_32BIT)
+    );
     #endif
     #ifdef BOARD_HAS_PSRAM
-    if (psramFound()) {
-      DEBUG_PRINTF_P(PSTR("PSRAM: %dkB/%dkB\n"), ESP.getFreePsram()/1024, ESP.getPsramSize()/1024);
-    }
+    DEBUG_PRINTF_P(PSTR("PSRAM:        Total: %7u | Free: %7u | Largest: %7u (bytes)\n")
+    , heap_caps_get_total_size(MALLOC_CAP_8BIT | MALLOC_CAP_SPIRAM)
+    , heap_caps_get_free_size(MALLOC_CAP_8BIT | MALLOC_CAP_SPIRAM)
+    , heap_caps_get_largest_free_block(MALLOC_CAP_8BIT | MALLOC_CAP_SPIRAM)
+    );
     #endif
+    #ifdef WLED_HAVE_RTC_MEMORY_HEAP
+    // Fast RTC Memory (not available on ESP32)
+    DEBUG_PRINTF_P(PSTR("RTC RAM:      Total: %7u | Free: %7u | Largest: %7u (bytes)\n")
+    , heap_caps_get_total_size(MALLOC_CAP_RTCRAM)
+    , heap_caps_get_free_size(MALLOC_CAP_RTCRAM)
+    , heap_caps_get_largest_free_block(MALLOC_CAP_RTCRAM)
+    );
+    #endif
+    DEBUG_PRINTF_P(PSTR("DMA RAM:      Total: %7u | Free: %7u | Largest: %7u (bytes)\n")
+    , heap_caps_get_total_size(MALLOC_CAP_DMA)
+    , heap_caps_get_free_size(MALLOC_CAP_DMA)
+    , heap_caps_get_largest_free_block(MALLOC_CAP_DMA)
+    );
+  #else
+    DEBUG_PRINTF_P(PSTR("Free heap/continuous: %u/%u\n"), getFreeHeapSize(), getContinuousFreeHeap());
+  #endif
     #if defined(ARDUINO_ARCH_ESP32)
     DEBUG_PRINTF_P(PSTR("TX power: %d/%d\n"), WiFi.getTxPower(), txPower);
     #endif
     DEBUG_PRINTF_P(PSTR("WiFi: state:%d clnt: %d conn:%d, ch:%d, BSSID:%s, mode:%d, scan:%d @ %lus -> %lus\n"),
       lastWifiState,
       (int)apClients,
-      (int)Network.isConnected(),
+      (int)WLED_CONNECTED,
       WiFi.channel(),
       WiFi.BSSIDstr().c_str(),
       (int)WiFi.getMode(),
@@ -293,7 +361,7 @@ void WLED::loop()
     #ifndef WLED_DISABLE_ESPNOW
     DEBUG_PRINTF_P(PSTR("ESP-NOW state: %u\n"),        statusESPNow);
     #endif
-    DEBUG_PRINTF_P(PSTR("NTP last sync: %lus\n"),      ntpLastSyncTime/1000);
+    DEBUG_PRINTF_P(PSTR("NTP sync in %d:%02d:%02d\n"), ((ntpNextSyncTime-millis())/3600000)%24, ((ntpNextSyncTime-millis())/60000)%60, ((ntpNextSyncTime-millis())/1000)%60);
     DEBUG_PRINTF_P(PSTR("Client IP: %u.%u.%u.%u\n"),   Network.localIP()[0], Network.localIP()[1], Network.localIP()[2], Network.localIP()[3]);
     if (loops > 0) { // avoid division by zero
       DEBUG_PRINTF_P(PSTR("Loops/sec: %u\n"),          loops / 30);
@@ -423,6 +491,10 @@ void WLED::setup()
   PinManager::allocatePin(2, true, PinOwner::DMX);
 #endif
 
+  // to monitor network events (including Ethernet) we must add event callback prior to any initialization
+  // Ethernet is initialized in deserializeConfig()
+  WiFi.onEvent(WiFiEvent);
+
   DEBUG_PRINTLN(F("Registering usermods ..."));
   registerUsermods();
 
@@ -462,32 +534,39 @@ void WLED::setup()
   UsermodManager::setup();
   DEBUG_PRINTF_P(PSTR("heap %u\n"), getFreeHeapSize());
 
+  DEBUG_PRINTLN(F("Loading custom palettes"));
+  loadCustomPalettes(); // (re)load all custom palettes
+  DEBUG_PRINTF_P(PSTR("heap %u\n"), getFreeHeapSize());
+
   if (needsCfgSave) serializeConfig(); // need to wait for strip to be initialised #4752
   if (bootPreset > 0) handlePresets(); // handle boot preset applied in beginStrip(); see wled#5573 for reasons
 
   DEBUG_PRINTLN(F("Starting WiFi"));
   // configurable WiFi options are set in cfg.cpp
   //WiFi.enableLongRange(true);
-  WiFi.onEvent(WiFiEvent);
-#if defined(ARDUINO_ARCH_ESP32) && ESP_IDF_VERSION_MAJOR==4
+#if defined(ARDUINO_ARCH_ESP32) && ESP_IDF_VERSION_MAJOR >= 4
   WiFi.persistent(true);          // storing credentials in NVM fixes boot-up pause as connection is much faster, is disabled after first connection
   WiFi.setScanMethod(WIFI_ALL_CHANNEL_SCAN);
-  #if defined(CONFIG_IDF_TARGET_ESP32S3) && !defined(WLED_ENABLE_HUB75MATRIX)
-  WiFi.useStaticBuffers(true);    // use preallocated buffers (for speed); WARNING: uses 60kB of RAM!!!
-  #endif
-#elif defined(ESP8266)
+#elif defined(ARDUINO_ARCH_ESP32)
+  WiFi.persistent(true);          // storing credentials in NVM fixes boot-up pause as connection is much faster, is disabled after first connection
+#else
   WiFi.persistent(false);         // on ESP8266 using NVM for wifi config has no benefit of faster connection
 #endif
-  delay(15);                      // wait for hardware to be ready
+  WiFi.setAutoReconnect(true);    // use automatic reconnect functionality
 
   if (isWiFiConfigured()) {
     showWelcomePage = false;
-    WiFi.setAutoReconnect(true);  // use automatic reconnect functionality
-    WiFi.mode(WIFI_MODE_STA);     // enable SSID scanning
+    WiFi.enableSTA(true);         // enable SSID scanning/try to connect to saved SSID
     findWiFi(true);               // start scanning for available WiFi-s
+    staActive = true;
   } else {
-    showWelcomePage = true;
-    WiFi.mode(WIFI_MODE_AP);      // WiFi is not configured so we'll most likely open an AP
+    // WiFi is not configured so we should open AP immediately
+    #ifdef WLED_USE_ETHERNET
+    if (ethernetType == WLED_ETH_NONE) initAP();  // (but only if not using ethernet)
+    #else
+    DEBUG_PRINTLN(F("WiFi: Not configured, opening AP!"));
+    initAP();
+    #endif
   }
   #ifdef ARDUINO_ARCH_ESP32
   WiFi.setTxPower(wifi_power_t(txPower)); // must set when WiFi is already started
@@ -565,64 +644,64 @@ void WLED::beginStrip()
 #if defined(WLED_ENABLE_HUB75MATRIX) && (defined(CONFIG_IDF_TARGET_ESP32) || defined(CONFIG_IDF_TARGET_ESP32S2) || defined(CONFIG_IDF_TARGET_ESP32S3))
   // experimental: load custom HUB75 pins from file
   // move to a better location later (see also bus manager BusHub75Matrix class)
-  char fileName[32]; strcpy_P(fileName, PSTR("/hub75pins.json"));
-  File f = WLED_FS.open(fileName, "r");
-  if (f) {
-    DEBUG_PRINTLN(F("Reading custom HUB75 pins."));
+  {
+    // use block to release stack once done processing Hub75 pins
     StaticJsonDocument<256> doc; // enough for 14 pins
-    // read the array into JSON buffer
-    if (f.size() > 0 && deserializeJson(doc, f) == DeserializationError::Ok) {
+    if (readJSONFromFile(PSTR("/hub75pins.json"), &doc)) {
+      //serializeJsonPretty(doc, DEBUGOUT);
       JsonArray pins = doc.as<JsonArray>();
       if (!pins.isNull() && pins.size() == 14) {
         uint8_t *pinMem = BusHub75Matrix::getCustomPinsArray();
-        for (size_t i = 0; i < pins.size(); i++) pinMem[i] = pins[i].as<int>() < 0 ? 255 : min(pins[i].as<int>(), 255);
+        for (size_t i = 0; i < pins.size(); i++) pinMem[i] = pins[i].as<int>() < 0 ? 255 : min(pins[i].as<int>(), WLED_NUM_PINS-1);
         DEBUG_PRINTLN(F("Custom Hub75 pins loaded."));
       }
     }
-    f.close();
   }
 #endif
+
+  // for the lack of better place enumerate ledmaps here (we also do it after uploading in wled_server.cpp)
+  enumerateLedmaps();
 
   // Initialize NeoPixel Strip and button
   strip.setTransition(0); // temporarily prevent transitions to reduce segment copies
   strip.finalizeInit(); // busses created during deserializeConfig() if config existed
   strip.makeAutoSegments();
   strip.setBrightness(0);
-  strip.setShowCallback(handleOverlayDraw);
-  doInit = 0;
+  doInit &= ~(INIT_BUS | INIT_2D);
 
   if (turnOnAtBoot) {
     bri = briS > 0 ? briS : 128;  // briS set in cfg.cpp (from cfg.json); but if user set boot brightness to 0 and enabled "Turn on at boot", override with default
-  } else {
-    // fix for #3196
-    if (bootPreset > 0) {
-      // set all segments black (no transition)
-      for (unsigned i = 0; i < strip.getSegmentsNum(); i++) {
-        Segment &seg = strip.getSegment(i);
-        if (seg.isActive()) seg.colors[0] = BLACK;
-      }
-      colPri[0] = colPri[1] = colPri[2] = colPri[3] = 0;  // needed for colorUpdated()
+    // set all segments WLED orange (no transition)
+    for (unsigned i = 0; i < strip.getSegmentsNum(); i++) {
+      Segment &seg = strip.getSegment(i);
+      if (seg.isActive()) seg.colors[0] = DEFAULT_COLOR | (seg.hasWhite() ? 0 : 0xFF000000);
     }
+    colPri = DEFAULT_COLOR;  // needed for colorUpdated() set as RGBW
+  } else {
     briLast = briS; bri = 0;
+    // needed to clear all outputs (On/Off in particular)
     strip.fill(BLACK);
-    strip.show(); // needed to clear all outputs (On/Off in particular)
+    BusManager::clear();// fill all pixels with black
+    BusManager::show(); // force output update
   }
   offMode = !bri;
   toggleRelay(!offMode);
 
-  colorUpdated(CALL_MODE_INIT); // will not send notification
+  colorUpdated(CALL_MODE_INIT); // will not send notification (but will apply global segment values to all segments)
   if (bootPreset > 0) {
     applyPreset(bootPreset, CALL_MODE_INIT);
   }
 
   strip.setTransition(transitionDelayDefault);  // restore transitions
+  strip.resetTimebase(); // effect timing starts from beginning (offsets millis() so that strip.now will become 0)
+  strip.setShowCallback(handleOverlayDraw);     // enables Clock and usermod overlays
 }
 
 // stop AP (optionally also stop ESP-NOW)
 void WLED::stopAP(bool stop) {
   DEBUG_PRINTF_P(PSTR("WiFi: Stopping AP. @ %lus\n"), millis()/1000);
   #ifndef WLED_DISABLE_ESPNOW
-  // we need to stop ESP-NOW as we are stopping AP
+  // we need to stop ESP-NOW as we are stopping AP radio
   if (stop) stopESPNow();
   #endif
   dnsServer.stop();
@@ -631,15 +710,55 @@ void WLED::stopAP(bool stop) {
   apActive = false;
 }
 
+static void _initServers() {
+  #ifdef WLED_ENABLE_WEBSOCKETS
+  ws.onEvent(wsEvent);
+  DEBUG_PRINTLN(F("WS event handler attached"));
+  #endif
+
+  //server.end();  // call end to clean possible bind to IP address
+  server.begin();
+  DEBUG_PRINTLN(F("AWS started"));
+  DEBUG_PRINTF_P(PSTR("heap %u\n"), getFreeHeapSize());
+
+  udpConnected = notifierUdp.begin(udpPort);      // no need to do stop(); can do begin() multiple times
+  udp2Connected = notifier2Udp.begin(udpPort2);   // no need to do stop(); can do begin() multiple times
+  // unchangeable ports
+  udpRgbConnected = rgbUdp.begin(udpRgbPort);     // no need to do stop(); can do begin() multiple times
+  ntpConnected = ntpUdp.begin(ntpLocalPort);      // no need to do stop(); can do begin() multiple times
+
+  #ifndef WLED_USE_DDP_ONLY
+  //e131.end();  // call end to clean possible bind to IP address
+  e131.begin(e131Multicast, e131Port, e131Universe, E131_MAX_UNIVERSE_COUNT);
+  #endif
+  //ddp.end();  // call end to clean possible bind to IP address
+  ddp.begin(false, DDP_DEFAULT_PORT);
+  DEBUG_PRINTLN(F("UDP listeners started."));
+  DEBUG_PRINTF_P(PSTR("heap %u\n"), getFreeHeapSize());
+}
+
+static void _stopServers() {
+  // stop all UDP handlers (to prevent use on WiFi diconnect)
+  // WARNING: Espalexa may still poll for packets untill WLED_CONNECTED is false
+  udpConnected = false;
+  udp2Connected = false;
+  udpRgbConnected = false;
+  ntpConnected = false;
+  // these are not necessary as the begin() does them internally
+  //notifierUdp.stop();
+  //notifier2Udp.stop();
+  //rgbUdp.stop();
+  //ntpUdp.stop();
+  interfacesInited = false;
+  DEBUG_PRINTLN(F("UDP listeners disabled."));
+}
+
 void WLED::initAP(bool resetAP)
 {
   if (apBehavior == AP_BEHAVIOR_BUTTON_ONLY && !resetAP)
     return;
 
-  #ifndef WLED_DISABLE_ESPNOW
-  DEBUG_PRINTLN(F("ESP-NOW stopping on AP start."));
-  stopESPNow(); // stop ESP-NOW if it was running
-  #endif
+  if (apActive) stopAP(true);
 
   if (resetAP) {
     WLED_SET_AP_SSID();
@@ -650,29 +769,14 @@ void WLED::initAP(bool resetAP)
   bool success = WiFi.softAP(apSSID, apPass, apChannel, apHide); // WiFi mode can be either WIFI_MODE_AP or WIFI_MODE_APSTA(==WIFI_MODE_STA | WIFI_MODE_AP)
   delay(5);                 // wait for hardware to be ready
 
-  if (!apActive && success) // start captive portal if AP active
-  {
-    #ifdef WLED_ENABLE_WEBSOCKETS
-    ws.onEvent(wsEvent);
-    #endif
+  if (success) {// start captive portal if AP active
     DEBUG_PRINTF_P(PSTR("WiFi: Init AP interfaces @ %lus\n"), millis()/1000);
-    server.begin();
-    if (udpPort > 0 && udpPort != ntpLocalPort) {
-      udpConnected = notifierUdp.begin(udpPort);
-    }
-    if (udpRgbPort > 0 && udpRgbPort != ntpLocalPort && udpRgbPort != udpPort) {
-      udpRgbConnected = rgbUdp.begin(udpRgbPort);
-    }
-    if (udpPort2 > 0 && udpPort2 != ntpLocalPort && udpPort2 != udpPort && udpPort2 != udpRgbPort) {
-      udp2Connected = notifier2Udp.begin(udpPort2);
-    }
-    #ifndef WLED_USE_DDP_ONLY
-    e131.begin(false, e131Port, e131Universe, E131_MAX_UNIVERSE_COUNT);
-    #endif
-    ddp.begin(false, DDP_DEFAULT_PORT);
+    _initServers();
 
     dnsServer.setErrorReplyCode(DNSReplyCode::NoError);
     dnsServer.start(53, "*", WiFi.softAPIP());
+    DEBUG_PRINTLN(F("DNS server started"));
+    DEBUG_PRINTF_P(PSTR("heap %u\n"), getFreeHeapSize());
 
     #ifndef WLED_DISABLE_ESPNOW
     initESPNow();
@@ -687,16 +791,35 @@ void WLED::initAP(bool resetAP)
 void WLED::initConnection(bool force)
 {
   DEBUG_PRINTF_P(PSTR("initConnection() called @ %lus.\n"), millis()/1000);
-  WiFi.disconnect(); // close old connections
+
+#ifdef ARDUINO_ARCH_ESP32
+  #ifdef WLED_ENABLE_AOTA
+  if (aOtaEnabled) {
+    DEBUG_PRINTLN(F("Stopping arduinoOTA before Wi-Fi disconnect()."));
+    ArduinoOTA.end();
+  }
+  #endif
+#endif
+
+  WiFi.disconnect(); // close old connections (but do not turn off radio)
   delay(5);          // wait for hardware to be ready
 
+  const bool newConnection = lastReconnectAttempt > 0;
   lastReconnectAttempt = millis();
 
   if (!isWiFiConfigured()) return;
 
+  if (WiFi.SSID() == "") force = true;
+
   if (force) {
-    DEBUG_PRINTF_P(PSTR("WiFi: Connecting to %s... @ %lus\n"), multiWiFi[selectedWiFi].clientSSID, millis()/1000);
-    staActive = true;
+    unsigned i = 0;
+    while (i < sizeof(multiWiFi[selectedWiFi].bssid)) if (multiWiFi[selectedWiFi].bssid[i++]) break;
+    const uint8_t *bssid = newConnection && i < sizeof(multiWiFi[selectedWiFi].bssid) ? multiWiFi[selectedWiFi].bssid : nullptr;
+
+    char macStr[16];
+    if (bssid) fillMAC2Str(macStr, bssid);
+    else strcpy_P(macStr, PSTR("*"));
+    DEBUG_PRINTF_P(PSTR("WiFi: Connecting to %s... [%s] @ %lus\n"), multiWiFi[selectedWiFi].clientSSID, macStr, millis()/1000);
 
     // determine if using DHCP or static IP address, will also engage STA mode if not already
     if (multiWiFi[selectedWiFi].staticIP != IPAddress() && multiWiFi[selectedWiFi].staticGW != IPAddress()) {
@@ -705,9 +828,6 @@ void WLED::initConnection(bool force)
       WiFi.config(IPAddress(), IPAddress(), IPAddress()); // empty IP address == 0.0.0.0
     }
 
-    unsigned i = 0;
-    while (i < sizeof(multiWiFi[selectedWiFi].bssid)) if (multiWiFi[selectedWiFi].bssid[i++]) break;
-    const uint8_t *bssid = i < sizeof(multiWiFi[selectedWiFi].bssid) ? multiWiFi[selectedWiFi].bssid : nullptr;
     // WiFi mode can be either WIFI_MODE_STA or WIFI_MODE_APSTA(==WIFI_MODE_STA | WIFI_MODE_AP)
     WiFi.begin(multiWiFi[selectedWiFi].clientSSID, multiWiFi[selectedWiFi].clientPass, 0, bssid); // no harm if called multiple times
     delay(5);            // wait for hardware to be ready
@@ -717,36 +837,22 @@ void WLED::initConnection(bool force)
     scanESPNow = millis() + 30000;
     #endif
   } else {
+    WiFi.enableSTA(true);
     WiFi.reconnect();
     delay(5);            // wait for hardware to be ready
     #ifdef WLED_DEBUG
     WiFi.printDiag(DEBUGOUT);
     #endif
   }
+  staActive = true;
 }
 
 // connected() is called when WiFi connection is established
 void WLED::connected()
 {
-  DEBUG_PRINTF_P(PSTR("heap %u\n"), getFreeHeapSize());
-  DEBUG_PRINTLN(F("Init STA interfaces"));
-
-#ifdef WLED_ENABLE_WEBSOCKETS
-  ws.onEvent(wsEvent);
-#endif
-
 #ifndef WLED_DISABLE_ESPNOW
   DEBUG_PRINTLN(F("ESP-NOW stopping on connect."));
   stopESPNow(); // stop ESP-NOW if it was running
-#endif
-
-#ifndef WLED_DISABLE_HUESYNC
-  IPAddress ipAddress = Network.localIP();
-  if (hueIP[0] == 0) {
-    hueIP[0] = ipAddress[0];
-    hueIP[1] = ipAddress[1];
-    hueIP[2] = ipAddress[2];
-  }
 #endif
 
 #ifndef WLED_DISABLE_ALEXA
@@ -757,9 +863,11 @@ void WLED::connected()
 
 #ifdef WLED_ENABLE_AOTA
   if (aOtaEnabled) ArduinoOTA.begin();
+  DEBUG_PRINTLN(F("ArduinoOTA started"));
   DEBUG_PRINTF_P(PSTR("heap %u\n"), getFreeHeapSize());
 #endif
 
+  DEBUG_PRINTLN(F("Init STA interfaces"));
   // Set up mDNS responder:
   if (mDNSenabled) {
     // "end" must be called before "begin" is called a 2nd time
@@ -773,39 +881,33 @@ void WLED::connected()
     MDNS.addServiceTxt("wled", "tcp", "mac", (const char*)escapedMac);
     DEBUG_PRINTF_P(PSTR("heap %u\n"), getFreeHeapSize());
   }
-  server.begin();
-  DEBUG_PRINTLN(F("AWS started"));
-  DEBUG_PRINTF_P(PSTR("heap %u\n"), getFreeHeapSize());
-
-  if (udpPort > 0 && udpPort != ntpLocalPort) {
-    udpConnected = notifierUdp.begin(udpPort);
-    if (udpConnected && udpRgbPort != udpPort)
-      udpRgbConnected = rgbUdp.begin(udpRgbPort);
-    if (udpConnected && udpPort2 != udpPort && udpPort2 != udpRgbPort)
-      udp2Connected = notifier2Udp.begin(udpPort2);
-  }
-  if (ntpEnabled)
-    ntpConnected = ntpUdp.begin(ntpLocalPort);
-
-  #ifndef WLED_USE_DDP_ONLY
-  e131.begin(e131Multicast, e131Port, e131Universe, E131_MAX_UNIVERSE_COUNT);
-  #endif
-  ddp.begin(false, DDP_DEFAULT_PORT);
+  _initServers();
 
 #ifndef WLED_DISABLE_HUESYNC
+  IPAddress ipAddress = Network.localIP();
+  if (hueIP[0] == 0) {
+    hueIP[0] = ipAddress[0];
+    hueIP[1] = ipAddress[1];
+    hueIP[2] = ipAddress[2];
+  }
   reconnectHue();
 #endif
   lastMqttReconnectAttempt = 0; // force immediate update (MQTT & node broadcast)
 
 #ifndef WLED_DISABLE_ESPNOW
-  if (WiFi.isConnected()) initESPNow(); // if we are connected using Ethernet do not init ESP-NOW
+  initESPNow(!WiFi.isConnected()); // if we are connected using Ethernet init ESP-NOW with hidden AP
 #endif
 
-  showWelcomePage = false;
   interfacesInited = true;
+  DEBUG_PRINTLN(F("Done connected"));
   DEBUG_PRINTF_P(PSTR("heap %u\n"), getFreeHeapSize());
 
   UsermodManager::connected();
+  DEBUG_PRINTLN(F("Done usermod connected"));
+  DEBUG_PRINTF_P(PSTR("heap %u\n"), getFreeHeapSize());
+
+  wasConnected = true;
+  showWelcomePage = false;
 }
 
 void WLED::handleConnection()
@@ -820,17 +922,19 @@ void WLED::handleConnection()
         sendImprovStateResponse(0x04);
         if (improvActive > 1) sendImprovIPRPCResult(ImprovRPCType::Command_Wifi);
       }
-      connected();  // will init ESP-NOW
       // shut down AP
       if (apBehavior != AP_BEHAVIOR_ALWAYS && apActive) {
-        stopAP(false); // do not stop ESP-NOW
+        stopAP(true);
         DEBUG_PRINTF_P(PSTR("WiFi: AP disabled (connected). @ %lus\n"), now/1000);
       }
+      connected();  // will init ESP-NOW if WiFi is still active
     }
 #ifndef WLED_DISABLE_ESPNOW
     sendESPNowHeartBeat();
 #endif
     return;
+  } else if ((interfacesInited && !apActive) || forceReconnect) {
+    _stopServers();
   }
 
   // at this point we are not connected to WiFi or Ethernet or we are forced to reconnect
@@ -926,7 +1030,6 @@ ESP-NOW  inited in AP mode (channel: 6/1).
     int found = findWiFi(); // find strongest WiFi
     if (found == WIFI_SCAN_FAILED && multiWiFi.size() > 1) {
       // fallback if scan returned error
-      DEBUG_PRINTF_P(PSTR("WiFi: Initial connect or forced reconnect. @ %lus\n"), now/1000);
       DEBUG_PRINTF_P(PSTR("WiFi: Restarting scan. @ %lus\n"), now/1000);
       findWiFi(true);
       selectedWiFi = 0;
@@ -962,17 +1065,14 @@ ESP-NOW  inited in AP mode (channel: 6/1).
 
   if (!apActive) {
     // WiFi is not configured and soft AP is not yet open
-    if (!wifiConfigured && apBehavior != AP_BEHAVIOR_BUTTON_ONLY) {
-      DEBUG_PRINTF_P(PSTR("WiFi: Not configured, opening AP! @ %lus\n"), now/1000);
-      initAP(); // instantly go to AP mode (WIFI_MODE_AP selected in setup())
-      return;
-    } else if (apBehavior == AP_BEHAVIOR_ALWAYS || (now > lastReconnectAttempt + 12000 && (!wasConnected || apBehavior == AP_BEHAVIOR_NO_CONN))) {
+    if (apBehavior == AP_BEHAVIOR_ALWAYS || (now > lastReconnectAttempt + 12000 && (!wasConnected || apBehavior == AP_BEHAVIOR_NO_CONN))) {
       // open AP if requested to be permanently open or this is 12s after boot connect attempt or any disconnect (_NO_CONN)
       // i.e. initial connect was unsuccessful (12s is enough to connect to SSID if it exists)
       // !wasConnected means this is after boot and we haven't yet successfully connected to SSID
       DEBUG_PRINTF_P(PSTR("WiFi: Opening AP in STA mode (%d) @ %lus.\n"), (int)(apBehavior == AP_BEHAVIOR_ALWAYS), now/1000);
-      WiFi.mode(WIFI_MODE_APSTA);
+      if (isWiFiConfigured()) WiFi.enableSTA(true); // most likely already set (but force it anyway)
       initAP();
+      staActive = true;
       return;
     }
     if (wifiConfigured && isSTAmode && wifiState == WL_NO_SSID_AVAIL && now - lastReconnectAttempt > 600000) {
@@ -1002,7 +1102,6 @@ ESP-NOW  inited in AP mode (channel: 6/1).
       {
         DEBUG_PRINTF_P(PSTR("WiFi: Temporary AP disabled @ %lus.\n"), now/1000);
         stopAP(true);             // stop ESP-NOW in AP mode as well
-        WiFi.mode(WIFI_MODE_STA);
         initConnection();         // will also start ESP-NOW when connected (if enabled)
       }
       wasConnected = true;        // hack to prevent reopeneing AP
@@ -1021,7 +1120,8 @@ ESP-NOW  inited in AP mode (channel: 6/1).
       quickEspNow.stop();
       WiFi.softAPdisconnect(true);
       delay(5);              // wait for hardware to be ready
-      WiFi.mode(WIFI_MODE_STA);
+      WiFi.enableSTA(true);
+      staActive = true;
     }
     findWiFi(true);
     forceReconnect = true;
@@ -1056,7 +1156,7 @@ ESP-NOW  inited in AP mode (channel: 6/1).
 #endif
     DEBUG_PRINTF_P(PSTR("WiFi: Last reconnect (%lus) too old @ %lus.\n"), lastReconnectAttempt/1000, now/1000);
     int8_t oldWiFi = selectedWiFi;
-    if (++selectedWiFi >= multiWiFi.size()) selectedWiFi = 0; // we couldn't connect, try with another network from the list
+    if (++selectedWiFi >= (int)multiWiFi.size()) selectedWiFi = 0; // we couldn't connect, try with another network from the list
     initConnection(oldWiFi != selectedWiFi);                  // start connecting to selected SSID
     if (multiWiFi.size() == 1 || (selectedWiFi > 0 && selectedWiFi == findWiFi()-1)) lastReconnectAttempt += 120000; // if we selected best SSID then postpone connecting for 2 min (wrapped around/single)
     return;
@@ -1132,50 +1232,160 @@ ESP-NOW  inited in AP mode (channel: 6/1).
 }
 
 // If status LED pin is allocated for other uses, does nothing
-// else blink at 1Hz when WLED_CONNECTED is false (no WiFi, ?? no Ethernet ??)
-// else blink at 2Hz when MQTT is enabled but not connected
-// else turn the status LED off
+// else blink according to the patterns specified
 #if defined(STATUSLED)
-void WLED::handleStatusLED()
-{
-  uint32_t c = 0;
-
-  #if STATUSLED>=0
-  if (PinManager::isPinAllocated(STATUSLED)) {
-    return; //lower priority if something else uses the same pin
-  }
+  // AI: AI generated code
+  #ifndef WLED_DISABLE_OTA
+    #ifdef ESP8266
+      #include <Updater.h>
+    #else
+      #include <Update.h>
+    #endif
   #endif
 
-  if (Network.isConnected()) {
-    c = RGBW32(0,255,0,0);
-    ledStatusType = 2;
-  } else if (WLED_MQTT_CONNECTED) {
-    c = RGBW32(0,128,0,0);
-    ledStatusType = 4;
-  } else if (apActive) {
-    c = RGBW32(0,0,255,0);
-    ledStatusType = 1;
+/*
+ * Status LED pattern player
+ *
+ * One bit = approximately 1/16 second.
+ * 16 bits = approximately 1 second.
+ * 32 bits = approximately 2 seconds.
+ *
+ * Bit 31 is played first, bit 0 last.
+ *
+ * The exact timing is not critical; the visual pattern is.
+ *
+ * Network connected + MQTT:                  1100 1100 1111 1111 1111 1111 1111 1111
+ * Network connected, MQTT disconnected:      1100 1111 1111 1111 1111 1111 1111 1111
+ * AP active:                                 1111 1111 0000 0000 1111 1111 0000 0000
+ * AP active and client connected:            1111 0000 1111 0000 1111 0000 1111 0000
+ * Network configured and no AP (connecting): 1111 0000 0000 0000 0000 0000 0000 0000
+ * Firmware update:                           1100 1100 1100 1100 1100 1100 1100 1100
+ */
+#define STATUSLED_SLOT_MS 62UL
+
+#define STATUSLED_PATTERN_MQTT 0xCCFFFFFFUL
+#define STATUSLED_PATTERN_NET  0xCFFFFFFFUL
+#define STATUSLED_PATTERN_AP   0xFF00FF00UL
+#define STATUSLED_PATTERN_CLNT 0xF0F0F0F0UL
+#define STATUSLED_PATTERN_NONE 0xF0000000UL
+#define STATUSLED_PATTERN_OTA  0xCCCCCCCCUL
+
+void WLED::handleStatusLED()
+{
+  static unsigned long ledStatusLastMillis = 0;
+  static uint32_t ledStatusPattern = 0;
+  static uint8_t ledStatusBit = 0;
+  static bool ledStatusState = false;
+
+  uint32_t pattern;
+  uint32_t color = 0;
+
+#if STATUSLED >= 0
+  // If the STATUSLED pin is being used by something else,
+  // don't interfere with it.
+  if (PinManager::isPinAllocated(STATUSLED)) {
+    return;
   }
-  if (ledStatusType) {
-    if (millis() - ledStatusLastMillis >= (1000/ledStatusType)) {
-      ledStatusLastMillis = millis();
-      ledStatusState = !ledStatusState;
-      #if STATUSLED>=0
-      digitalWrite(STATUSLED, ledStatusState);
-      #else
-      BusManager::setStatusPixel(ledStatusState ? c : 0);
-      #endif
-    }
+#endif
+
+  // Determine the current status.
+#ifndef WLED_DISABLE_OTA
+  if (Update.isRunning()) {
+    pattern = STATUSLED_PATTERN_OTA;
+    color = RGBW32(255, 255, 0, 0);
+  } else
+#endif
+#ifndef WLED_DISABLE_MQTT
+  if (WLED_CONNECTED && WLED_MQTT_CONNECTED) {
+    pattern = STATUSLED_PATTERN_MQTT;
+    color = RGBW32(255, 255, 0, 0);
+  } else
+#endif
+  if (WLED_CONNECTED) {
+    pattern = STATUSLED_PATTERN_NET;
+    color = RGBW32(0, 255, 0, 0);
+  } else if (apActive && apClients) {
+    pattern = STATUSLED_PATTERN_CLNT;
+    color = RGBW32(0, 255, 255, 0);
+  } else if (apActive && !apClients) {
+    pattern = STATUSLED_PATTERN_AP;
+    color = RGBW32(0, 0, 255, 0);
   } else {
-    #if STATUSLED>=0
-      #ifdef STATUSLEDINVERTED
-      digitalWrite(STATUSLED, HIGH);
-      #else
-      digitalWrite(STATUSLED, LOW);
-      #endif
-    #else
-      BusManager::setStatusPixel(0);
-    #endif
+    pattern = STATUSLED_PATTERN_NONE;
+    color = RGBW32(255, 0, 0, 0);
   }
+
+  // If the status changed, restart the pattern.
+  if (pattern != ledStatusPattern) {
+    ledStatusPattern = pattern;
+    // Start at bit 31.
+    ledStatusBit = 31;
+    // Start timing from now.
+    ledStatusLastMillis = millis();
+    // Apply the first bit immediately.
+    ledStatusState = (ledStatusPattern & 0x80000000UL) != 0;
+#if STATUSLED >= 0
+  #ifdef STATUSLEDINVERTED
+    digitalWrite(STATUSLED, !ledStatusState);
+  #else
+    digitalWrite(STATUSLED, ledStatusState);
+  #endif
+#else
+    BusManager::setStatusPixel(ledStatusState ? color : 0);
+#endif
+    return;
+  }
+
+  /*
+   * Advance the pattern according to elapsed time.
+   *
+   * IMPORTANT:
+   *
+   * handleStatusLED() does NOT need to be called exactly every
+   * STATUSLED_SLOT_MS.
+   *
+   * For example, if calls happen at:
+   *
+   *   24 ms
+   *   51 ms
+   *   78 ms
+   *   109 ms
+   *   ...
+   *
+   * the pattern is still (approximately) synchronized to the 62 ms time slots.
+   *
+   * We accumulate STATUSLED_SLOT_MS instead of assigning
+   * millis() to ledStatusLastMillis so that loop jitter doesn't
+   * accumulate over time.
+   */
+  const unsigned long now = millis();
+
+  if (now - ledStatusLastMillis >= STATUSLED_SLOT_MS) {
+    // Normally this loop executes once but
+    // also handles a longer execution delay gracefully.
+    do {
+      ledStatusLastMillis += STATUSLED_SLOT_MS;
+      // Move to the next bit.
+      if (ledStatusBit == 0) {
+        ledStatusBit = 31;
+      } else {
+        ledStatusBit--;
+      }
+      // Get the state represented by the current bit.
+      ledStatusState = (ledStatusPattern & (1UL << ledStatusBit)) != 0;
+    } while (now - ledStatusLastMillis >= STATUSLED_SLOT_MS);
+  }
+
+  // Apply the current state.
+#if STATUSLED >= 0
+  #ifdef STATUSLEDINVERTED
+  digitalWrite(STATUSLED, !ledStatusState);
+  #else
+  digitalWrite(STATUSLED, ledStatusState);
+  #endif
+#else
+  BusManager::setStatusPixel(ledStatusState ? color : 0);
+#endif
 }
 #endif
+// AI: end AI generated code

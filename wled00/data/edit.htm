@@ -1,21 +1,20 @@
-<!-- This file has been written by Me-No-Dev
-see https://github.com/me-no-dev/ and is part
-of the sample code of ESPAsyncWebServer
-see https://github.com/me-no-dev/ESPAsyncWebServer -->
+<!-- This file has been originally written by Me-No-Dev (see https://github.com/me-no-dev/) and is part of the sample code of ESPAsyncWebServer (see https://github.com/me-no-dev/ESPAsyncWebServer) -->
 <!DOCTYPE html>
 <html lang="en">
 <head>
-<title>ESP8266 SPIFFS File Editor</title>
-<meta name="author" content="Me-No-Dev" />
-<meta name="Description" content="ESP8266 SPIFFS File Web Editor"/>
-<link rel="shortcut icon" href="favicon.ico"/>
+<meta content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" name="viewport"><!-- prevent too much scaling on mobile -->
+<link rel="icon" href="favicon.ico">
+<title>FS Editor</title>
 <style type="text/css" media="screen">
+button {
+  margin-right: 4px;
+}
 .cm {
   z-index: 300;
   position: absolute;
   left: 5px;
   border: 1px solid #444;
-  background-color: #F5F5F5;
+  background-color: #EEE;
   display: none;
   box-shadow: 0 0 10px rgba( 0, 0, 0, .4 );
   font-size: 12px;
@@ -39,7 +38,7 @@ see https://github.com/me-no-dev/ESPAsyncWebServer -->
   display: inline-block;
   padding: 6px;
 }
-.cm li:hover { background: #444; }
+.cm li:hover { background-color: #444; }
 .cm li:hover span { color: #EEE; }
 .tvu ul, .tvu li {
   padding: 0;
@@ -55,7 +54,6 @@ see https://github.com/me-no-dev/ESPAsyncWebServer -->
   -moz-user-select: none;
   -webkit-user-select: none;
   user-select: none;
-  color: #444;
   line-height: 16px;
 }
 .tvu span {
@@ -67,6 +65,10 @@ see https://github.com/me-no-dev/ESPAsyncWebServer -->
   vertical-align: middle;
   background: url('data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAQAAAC1+jfqAAAABGdBTUEAAK/INwWK6QAAABl0RVh0U29mdHdhcmUAQWRvYmUgSW1hZ2VSZWFkeXHJZTwAAADoSURBVBgZBcExblNBGAbA2ceegTRBuIKOgiihSZNTcC5LUHAihNJR0kGKCDcYJY6D3/77MdOinTvzAgCw8ysThIvn/VojIyMjIyPP+bS1sUQIV2s95pBDDvmbP/mdkft83tpYguZq5Jh/OeaYh+yzy8hTHvNlaxNNczm+la9OTlar1UdA/+C2A4trRCnD3jS8BB1obq2Gk6GU6QbQAS4BUaYSQAf4bhhKKTFdAzrAOwAxEUAH+KEM01SY3gM6wBsEAQB0gJ+maZoC3gI6iPYaAIBJsiRmHU0AALOeFC3aK2cWAACUXe7+AwO0lc9eTHYTAAAAAElFTkSuQmCC') no-repeat;
   background-position: 0px 0px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+	text-wrap: nowrap;
+  max-width: 132px;
 }
 .tvu span:hover {
   text-decoration: underline;
@@ -93,8 +95,6 @@ see https://github.com/me-no-dev/ESPAsyncWebServer -->
   height:28px;
   line-height: 24px;
   padding-left: 10px;
-  background-color: #444;
-  color:#EEE;
 }
 #tree {
   position: absolute;
@@ -103,7 +103,10 @@ see https://github.com/me-no-dev/ESPAsyncWebServer -->
   left: 0;
   width:160px;
   padding: 8px;
-  background-color: #222;
+}
+#uploader, #tree {
+	background-color: #444;
+  color: #EEE;
 }
 #editor, #preview {
   position: absolute;
@@ -123,28 +126,43 @@ see https://github.com/me-no-dev/ESPAsyncWebServer -->
   right: 40%;
 }
 .loader {
-    z-index: 10000;
-    border: 8px solid #b5b5b5; /* Grey */
-    border-top: 8px solid #3498db; /* Blue */
-    border-bottom: 8px solid #3498db; /* Blue */
-    border-radius: 50%;
-    width: 240px;
-    height: 240px;
-    animation: spin 2s linear infinite;
-    display:none;
+  z-index: 10000;
+  border: 8px solid #b5b5b5; /* Grey */
+  border-top: 8px solid #3498db; /* Blue */
+  border-bottom: 8px solid #3498db; /* Blue */
+  border-radius: 50%;
+  width: 240px;
+  height: 240px;
+  animation: spin 2s linear infinite;
+  display:none;
 }
 
 @keyframes spin {
-    0% { transform: rotate(0deg); }
-    100% { transform: rotate(360deg); }
+  0% { transform: rotate(0deg); }
+  100% { transform: rotate(360deg); }
 }
 </style>
 <script>
+const _edit = window.location.pathname;
+
+if (typeof XMLHttpRequest === "undefined") {
+  XMLHttpRequest = function () {
+    try { return new ActiveXObject("Msxml2.XMLHTTP.6.0"); } catch (e) {}
+    try { return new ActiveXObject("Msxml2.XMLHTTP.3.0"); } catch (e) {}
+    try { return new ActiveXObject("Microsoft.XMLHTTP"); } catch (e) {}
+    throw new Error("This browser does not support XMLHttpRequest.");
+  };
+}
 function ge(a){
   return document.getElementById(a);
 }
 function ce(a){
   return document.createElement(a);
+}
+function sortByKey(array, key) {
+  return array.sort((a, b)=>{
+    return ((a[key] < b[key]) ? -1 : ((a[key] > b[key]) ? 1 : 0));
+  });
 }
 
 var QueuedRequester = function () {
@@ -158,15 +176,6 @@ QueuedRequester.prototype = {
     if(!req instanceof Object) return;
     var that = this;
 
-    function ajaxCb(x,d){ return function(){
-      if (x.readyState == 4){
-        ge("loader").style.display = "none";
-        d.callback(x.status, x.responseText);
-        if(that.queue.length === 0) that.running = false;
-        if(that.running) that._request(that.queue.shift());
-      }
-    }}
-
     ge("loader").style.display = "block";
 
     var p = "";
@@ -178,12 +187,20 @@ QueuedRequester.prototype = {
           p += (req.method === "GET")?"?":"";
         else
           p += "&";
-        p += encodeURIComponent(key+"="+req.params[key]);
+        p += encodeURIComponent(key)+"="+encodeURIComponent(req.params[key]);
       };
     }
 
     this.xmlhttp = new XMLHttpRequest();
-    this.xmlhttp.onreadystatechange = ajaxCb(this.xmlhttp, req);
+    this.xmlhttp.onreadystatechange = (e)=>{
+      if (this.xmlhttp.readyState == 4){
+        ge("loader").style.display = "none";
+        req.callback(this.xmlhttp.status, this.xmlhttp.responseText);
+        if(that.queue.length === 0) that.running = false;
+        if(that.running) that._request(that.queue.shift());
+      }
+    };
+
     if(req.method === "GET"){
       this.xmlhttp.open(req.method, req.url+p, true);
       this.xmlhttp.send();
@@ -212,10 +229,17 @@ var requests = new QueuedRequester();
 
 function createFileUploader(element, tree, editor){
   var xmlHttp;
+  var back = ce("button");
+  back.innerHTML = '&#9204;'; // alt &#x1F519;
+  ge(element).appendChild(back);
+  var refresh = ce("button");
+  refresh.innerHTML = '&#8635;';
+  ge(element).appendChild(refresh);
   var input = ce("input");
   input.type = "file";
   input.multiple = false;
   input.name = "data";
+  input.id="upload-select";
   ge(element).appendChild(input);
   var path = ce("input");
   path.id = "upload-path";
@@ -229,42 +253,59 @@ function createFileUploader(element, tree, editor){
   var mkfile = ce("button");
   mkfile.innerHTML = 'Create';
   ge(element).appendChild(mkfile);
+  var filename = ce("input");
+  filename.id = "editor-filename";
+  filename.type = "text";
+  filename.disabled = true;
+  filename.size = 20;
+  ge(element).appendChild(filename);
 
   var savefile = ce("button");
-  savefile.innerHTML = ' Save ' ;
+  savefile.innerHTML = 'Save' ;
   ge(element).appendChild(savefile);
 
-  function httpPostProcessRequest(status, responseText){
-    if(status != 200)
-      alert("ERROR "+status+": "+responseText);
-    else
-      tree.refreshPath(path.value);
-  }
   function createPath(p){
     var formData = new FormData();
     formData.append("path", p);
-    requests.add("PUT", "/edit", formData, httpPostProcessRequest);
+    requests.add("PUT", _edit, formData, (s,r)=>{
+      if (s != 200) alert("ERROR["+s+"]: "+r);
+      else tree.refreshPath();
+    });
   }
 
-  mkfile.onclick = function(e){
+  back.onclick = (e)=>{ window.location.href="../"; }
+
+  mkfile.onclick = (e)=>{
     if(path.value.indexOf(".") === -1) return;
     createPath(path.value);
     editor.loadUrl(path.value);
+    path.value="/";
   };
 
-  savefile.onclick = function(e){
+  savefile.onclick = (e)=>{
     editor.execCommand('saveCommand');
   };
 
-  button.onclick = function(e){
+  refresh.onclick = (e)=>{
+    tree.refreshPath();
+  };
+
+  button.onclick = (e)=>{
     if(input.files.length === 0){
       return;
     }
     var formData = new FormData();
     formData.append("data", input.files[0], path.value);
-    requests.add("POST", "/edit", formData, httpPostProcessRequest);
+    requests.add("POST", _edit, formData, (s,r)=>{
+      if (s != 200) alert("ERROR["+s+"]: "+r);
+      else tree.refreshPath();
+    });
+    var uploadPath= ge("upload-path");
+    uploadPath.value="/";
+    var uploadSelect= ge("upload-select");
+    uploadSelect.value="";
   };
-  input.onchange = function(e){
+  input.onchange = (e)=>{
     if(input.files.length === 0) return;
     var filename = input.files[0].name;
     var ext = /(?:\.([^.]+))?$/.exec(filename)[1];
@@ -272,16 +313,7 @@ function createFileUploader(element, tree, editor){
     if(typeof name !== undefined){
       filename = name;
     }
-    if(typeof ext !== undefined){
-      if(ext === "html") ext = "htm";
-      else if(ext === "jpeg") ext = "jpg";
-      filename = filename + "." + ext;
-    }
-    if(path.value === "/" || path.value.lastIndexOf("/") === 0){
-      path.value = "/"+filename;
-    } else {
-      path.value = path.value.substring(0, path.value.lastIndexOf("/")+1)+filename;
-    }
+    path.value = "/"+filename+"."+ext;
   };
 }
 
@@ -292,13 +324,15 @@ function createTree(element, editor){
   ge(element).appendChild(treeRoot);
 
   function loadDownload(path){
-    ge('download-frame').src = "/edit?download="+path;
+    ge('download-frame').src = _edit+"?download="+path;
   }
 
   function loadPreview(path){
+    var edfname = ge("editor-filename");
+    edfname.value=path;
     ge("editor").style.display = "none";
     preview.style.display = "block";
-    preview.innerHTML = '<img src="/edit?edit='+path+'&_cb='+Date.now()+'" style="max-width:100%; max-height:100%; margin:auto; display:block;" />';
+    preview.innerHTML = '<img src="'+_edit+'?edit='+path+'&_cb='+Date.now()+'" style="max-width:100%; max-height:100%; margin:auto; display:block;" />';
   }
 
   function fillFileMenu(el, path){
@@ -308,34 +342,39 @@ function createTree(element, editor){
     list.appendChild(action);
     if(isImageFile(path)){
       action.innerHTML = "<span>Preview</span>";
-      action.onclick = function(e){
+      action.onclick = (e)=>{
         loadPreview(path);
-        if(document.body.getElementsByClassName('cm').length > 0) document.body.removeChild(el);
+        rmContextMenu();
       };
     } else if(isTextFile(path)){
       action.innerHTML = "<span>Edit</span>";
-      action.onclick = function(e){
+      action.onclick = (e)=>{
         editor.loadUrl(path);
-        if(document.body.getElementsByClassName('cm').length > 0) document.body.removeChild(el);
+        rmContextMenu();
       };
     }
     var download = ce("li");
     list.appendChild(download);
     download.innerHTML = "<span>Download</span>";
-    download.onclick = function(e){
+    download.onclick = (e)=>{
       loadDownload(path);
-      if(document.body.getElementsByClassName('cm').length > 0) document.body.removeChild(el);
+      rmContextMenu();
     };
     var delFile = ce("li");
     list.appendChild(delFile);
     delFile.innerHTML = "<span>Delete</span>";
-    delFile.onclick = function(e){
+    delFile.onclick = (e)=>{
       httpDelete(path);
-      if(document.body.getElementsByClassName('cm').length > 0) document.body.removeChild(el);
+      rmContextMenu();
     };
   }
 
+  function rmContextMenu() {
+    Array.from(document.body.getElementsByClassName('cm')).forEach((e)=>document.body.removeChild(e));
+  }
+
   function showContextMenu(event, path, isfile){
+    rmContextMenu();
     var divContext = ce("div");
     var scrollTop = document.body.scrollTop ? document.body.scrollTop : document.documentElement.scrollTop;
     var scrollLeft = document.body.scrollLeft ? document.body.scrollLeft : document.documentElement.scrollLeft;
@@ -349,27 +388,27 @@ function createTree(element, editor){
     document.body.appendChild(divContext);
     var width = divContext.offsetWidth;
     var height = divContext.offsetHeight;
-    divContext.onmouseout = function(e){
+    divContext.onmouseout = (e)=>{
       if(e.clientX < left || e.clientX > (left + width) || e.clientY < top || e.clientY > (top + height)){
-        if(document.body.getElementsByClassName('cm').length > 0) document.body.removeChild(divContext);
+        rmContextMenu();
       }
     };
   }
 
   function createTreeLeaf(path, name, size){
     var leaf = ce("li");
-    leaf.id = (((path == "/")?"":path)+"/"+name);
+    leaf.id = name;
     var label = ce("span");
     label.innerHTML = name;
     leaf.appendChild(label);
-    leaf.onclick = function(e){
+    leaf.onclick = (e)=>{
       if(isTextFile(leaf.id.toLowerCase())){
         editor.loadUrl(leaf.id);
       } else if(isImageFile(leaf.id.toLowerCase())){
         loadPreview(leaf.id);
       }
     };
-    leaf.oncontextmenu = function(e){
+    leaf.oncontextmenu = (e)=>{
       e.preventDefault();
       e.stopPropagation();
       showContextMenu(e, leaf.id, true);
@@ -378,84 +417,47 @@ function createTree(element, editor){
   }
 
   function addList(parent, path, items){
+    sortByKey(items, 'name');
     var list = ce("ul");
     parent.appendChild(list);
     var ll = items.length;
     for(var i = 0; i < ll; i++){
-      if(items[i].type === "file")
+      if(items[i].type === "file" && items[i].name.substring(0,1)!==".")
         list.appendChild(createTreeLeaf(path, items[i].name, items[i].size));
     }
 
   }
 
   function isTextFile(path){
-    var ext = /(?:\.([^.]+))?$/.exec(path)[1];
-    if(typeof ext !== undefined){
-      switch(ext){
-        case "txt":
-        case "htm":
-        case "html":
-        case "js":
-        case "css":
-        case "xml":
-        case "json":
-        case "conf":
-        case "ini":
-        case "h":
-        case "c":
-        case "cpp":
-        case "php":
-        case "hex":
-          return true;
-      }
-    }
-    return false;
+    return /\.(txt|htm|html|js|css|xml|json|conf|ini|h|c|cpp|pxp|hex|ino|pde|wled|log)?$/i.test(path);
   }
 
   function isImageFile(path){
-    var ext = /(?:\.([^.]+))?$/.exec(path)[1];
-    if(typeof ext !== undefined){
-      switch(ext){
-        case "png":
-        case "jpg":
-        case "gif":
-          return true;
-      }
-    }
-    return false;
+    return /\.(png|jpg|jpeg|gif|bmp|webp)?$/i.test(path)
   }
 
-  this.refreshPath = function(path){
+  this.refreshPath = ()=>{
     treeRoot.removeChild(treeRoot.childNodes[0]);
     httpGet(treeRoot, "/");
   };
 
-  function delCb(path){
-    return function(status, responseText){
-      if(status != 200){
-        alert("ERROR "+status+": "+responseText);
-      } else {
+  function httpDelete(filename){
+    if (!confirm("Delete?\n"+filename)) return;
+    var formData = new FormData();
+    formData.append("path", filename);
+    requests.add("DELETE", _edit, formData, (s, r)=>{
+      if (s!=200) alert("ERROR["+s+"]: "+r);
+      else {
         treeRoot.removeChild(treeRoot.childNodes[0]);
         httpGet(treeRoot, "/");
       }
-    }
-  }
-
-  function httpDelete(filename){
-    var formData = new FormData();
-    formData.append("path", filename);
-    requests.add("DELETE", "/edit", formData, delCb(filename));
-  }
-
-  function getCb(parent, path){
-    return function(status, responseText){
-      if(status == 200)
-        addList(parent, path, JSON.parse(responseText));
-    }
+    });
   }
 
   function httpGet(parent, path){
-    requests.add("GET", "/edit", { list: path }, getCb(parent, path));
+    requests.add("GET", _edit, { list: path }, (s, r)=>{
+      if (s==200) addList(parent, path, JSON.parse(r));
+    } );
   }
 
   httpGet(treeRoot, "/");
@@ -464,29 +466,24 @@ function createTree(element, editor){
 
 function createEditor(element, file, lang, theme, type){
   function getLangFromFilename(filename){
-    var lang = "plain";
     var ext = /(?:\.([^.]+))?$/.exec(filename)[1];
     if(typeof ext !== undefined){
       switch(ext){
-        case "txt": lang = "plain"; break;
-        case "hex": lang = "plain"; break;
-        case "conf": lang = "plain"; break;
-        case "htm": lang = "html"; break;
-        case "js": lang = "javascript"; break;
-        case "h": lang = "c_cpp"; break;
-        case "c": lang = "c_cpp"; break;
-        case "cpp": lang = "c_cpp"; break;
+        case "htm": return "html";
+        case "js": return "javascript";
+        case "h":
+        case "c":
+        case "cpp": return "c_cpp";
         case "css":
         case "scss":
         case "php":
         case "html":
         case "json":
         case "xml":
-        case "ini":
-          lang = ext;
+        case "ini": return ext;
       }
     }
-    return lang;
+    return "plain";
   }
 
   if(typeof file === "undefined") file = "/index.htm";
@@ -495,33 +492,57 @@ function createEditor(element, file, lang, theme, type){
     lang = getLangFromFilename(file);
   }
 
-  if(typeof theme === "undefined") theme = "monokai";
+  if(typeof theme === "undefined") theme = "textmate";
 
   if(typeof type === "undefined"){
-    type = "text/"+lang;
-    if(lang === "c_cpp") type = "text/plain";
+    type = "text/"+(lang === "c_cpp" ? "plain" : lang);
   }
 
   var editor = ace.edit(element);
-  function httpPostProcessRequest(status, responseText){
-    if(status != 200) alert("ERROR "+status+": "+responseText);
-  }
   function httpPost(filename, data, type){
+    if (/json/i.test(type)) try { data = JSON.stringify(JSON.parse(data)); } catch (e) { if (!confirm("Error in JSON.\nSave?\n\n"+e)) return; }
     var formData = new FormData();
     formData.append("data", new Blob([data], { type: type }), filename);
-    requests.add("POST", "/edit", formData, httpPostProcessRequest);
+    requests.add("POST", _edit, formData, (s,r)=>{
+      if (s != 200) alert("ERROR["+s+"]: "+r);
+    });
   }
-  function httpGetProcessRequest(status, responseText){
-      ge("preview").style.display = "none";
-      ge("editor").style.display = "block";
-      if(status == 200)
-        editor.setValue(responseText);
-      else
-        editor.setValue("");
-      editor.clearSelection();
+  function pJ(json){ // prettyJson
+    try {
+      let obj = JSON.parse(json);
+      // ignore 2d-gapfile (print as-is)
+      if (Array.isArray(obj) && Math.max(...obj) <= 1 && Math.min(...obj) >= -1) return json;
+      // if not a ledmap just pretty normally
+      if (!obj.map || !Array.isArray(obj.map)) return JSON.stringify(obj, null, 2);
+      // process ledmap (organise by width and height)
+      const isSparse = Array.isArray(obj.map[0]); // is it a sparse ledmap?
+      const len = obj.map.length;
+      const width = obj.width || 16;  // split array into rows of 16 columns or as specified
+      const digits = Math.max(...obj.map.flat().map(n => String(n).length)); // max # of digits in an element
+      let rows = [];
+      let i = 0;
+      while (i < len) {
+        const arr = isSparse ? obj.map[i] : obj.map.slice(i, i+width);
+        i += isSparse ? 1 : width;
+        rows.push("    "+(isSparse?'[':'')+arr.map(n => String(n).padStart(digits,' ')).join(', ')+(isSparse?']':'')+(i<len?',':''));
+      }
+      // replace "map" with pretty map
+      delete obj.map;
+      let pretty = JSON.stringify(obj, null, 2).replace(/(\s)?}$/, (x,y)=>{return y?",":""}); // remove last "}" and replace it by ",\n" if object is not empty
+      pretty += [ "\n  \"map\": [", ...rows, "  ]" ].join("\n") + "\n}\n";
+      return pretty;
+    } catch (e) {
+      return json;
+    }
   }
   function httpGet(theUrl){
-      requests.add("GET", "/edit", { edit: theUrl }, httpGetProcessRequest);
+    requests.add("GET", _edit, { edit: theUrl }, (s, r)=>{
+      ge("preview").style.display = "none";
+      ge("editor").style.display = "block";
+      if (s == 200) editor.setValue(pJ(r));
+      else editor.setValue("");
+      editor.clearSelection();
+    });
   }
 
   if(lang !== "plain") editor.getSession().setMode("ace/mode/"+lang);
@@ -555,8 +576,9 @@ function createEditor(element, file, lang, theme, type){
       },
       readOnly: false
   });
-  httpGet(file);
-  editor.loadUrl = function(filename){
+  editor.loadUrl = (filename)=>{
+    var edfname = ge("editor-filename");
+    edfname.value=filename;
     file = filename;
     lang = getLangFromFilename(file);
     type = "text/"+lang;
@@ -567,13 +589,23 @@ function createEditor(element, file, lang, theme, type){
 }
 function onBodyLoad(){
   var vars = {};
-  var parts = window.location.href.replace(/[?&]+([^=&]+)=([^&]*)/gi, function(m,key,value) { vars[key] = value; });
+  //var parts = window.location.href.replace(/[?&]+([^=&]+)=([^&]*)/gi, (m,key,value)=>{ vars[key] = value; });
   var editor = createEditor("editor", vars.file, vars.lang, vars.theme);
   var tree = createTree("tree", editor);
   createFileUploader("uploader", tree, editor);
+  if(typeof vars.file === "undefined") vars.file = "/index.htm";
+  editor.loadUrl(vars.file);
 };
 </script>
-<script src="https://cdnjs.cloudflare.com/ajax/libs/ace/1.2.3/ace.js" type="text/javascript" charset="utf-8"></script>
+<script id='ace' src="https://cdnjs.cloudflare.com/ajax/libs/ace/1.23.4/ace.js" type="text/javascript" charset="utf-8"></script>
+<script>
+  if  (typeof ace.edit == "undefined") {
+    var script = ce('script');
+    script.src = "/ace.js";
+    script.async = false;
+    document.head.appendChild(script);
+  }
+</script>
 </head>
 <body onload="onBodyLoad();">
   <div id="loader" class="loader"></div>

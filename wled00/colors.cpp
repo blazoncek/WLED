@@ -1,4 +1,5 @@
 #include "wled.h"
+#include <StreamUtils.h>
 
 /*
  * Color conversion & utility methods
@@ -9,14 +10,14 @@ constexpr uint32_t TWO_CHANNEL_MASK = 0x00FF00FF;     // mask for R and B channe
 //#pragma GCC optimize ("-O2")
 
 CRGBA& CRGBA::nscale8(uint8_t scale) {
-  uint8_t aO = a; // save alpha
+  const uint8_t aO = a; // save alpha
   fast_color_scale(color32, scale);
   a = aO;        // restore alpha
   return *this;
 }
 
 CRGBA& CRGBA::desaturate(uint8_t amount) {
-  int v = getPureValue();
+  const unsigned v = getPureValue();
   if (amount == 255) {
     r = g = b = v;
   } else if (amount > 0) {
@@ -27,7 +28,9 @@ CRGBA& CRGBA::desaturate(uint8_t amount) {
   return *this;
 }
 
-CRGBA& __attribute__((optimize("O2"))) CRGBA::nadd(CRGBA c, bool preserveCR) {
+// nadd() and +=() are not suitable for CRGBA used as CGRBW!
+// if color (either *this or c) is CRGBW use add_white()/color_add() instead
+CRGBA& __attribute__((optimize("O2"))) CRGBA::nadd(const CRGBA &c, bool preserveCR) {
   uint32_t c2 = c.color32 & 0x00FFFFFF;             // ignore alpha/white of color2
   if (c.a < 255) fast_color_scale(c2, c.a);         // scale color2 by its alpha
   uint32_t c1 = color32 & 0x00FFFFFF;               // ignore alpha/white of color1
@@ -62,12 +65,12 @@ CRGBA& __attribute__((optimize("O2"))) CRGBA::nadd(CRGBA c, bool preserveCR) {
  */
 uint32_t __attribute__((optimize("O2"))) color_blend(uint32_t color1, uint32_t color2, uint8_t blend) {
   // min / max blend checking is omitted: calls with 0 or 255 are rare, checking lowers overall performance
-  uint32_t rb1 =  color1       & TWO_CHANNEL_MASK;  // extract R & B channels from color1
-  uint32_t wg1 = (color1 >> 8) & TWO_CHANNEL_MASK;  // extract W & G channels from color1 (shifted for multiplication later)
-  uint32_t rb2 =  color2       & TWO_CHANNEL_MASK;  // extract R & B channels from color2
-  uint32_t wg2 = (color2 >> 8) & TWO_CHANNEL_MASK;  // extract W & G channels from color2 (shifted for multiplication later)
-  uint32_t rb3 = ((((rb1 << 8) | rb2) + (rb2 * blend) - (rb1 * blend)) >> 8) &  TWO_CHANNEL_MASK; // blend red and blue
-  uint32_t wg3 = ((((wg1 << 8) | wg2) + (wg2 * blend) - (wg1 * blend)))      & ~TWO_CHANNEL_MASK; // negated mask for white and green
+  const uint32_t rb1 =  color1       & TWO_CHANNEL_MASK;  // extract R & B channels from color1
+  const uint32_t wg1 = (color1 >> 8) & TWO_CHANNEL_MASK;  // extract W & G channels from color1 (shifted for multiplication later)
+  const uint32_t rb2 =  color2       & TWO_CHANNEL_MASK;  // extract R & B channels from color2
+  const uint32_t wg2 = (color2 >> 8) & TWO_CHANNEL_MASK;  // extract W & G channels from color2 (shifted for multiplication later)
+  const uint32_t rb3 = ((((rb1 << 8) | rb2) + (rb2 * blend) - (rb1 * blend)) >> 8) &  TWO_CHANNEL_MASK; // blend red and blue
+  const uint32_t wg3 = ((((wg1 << 8) | wg2) + (wg2 * blend) - (wg1 * blend)))      & ~TWO_CHANNEL_MASK; // negated mask for white and green
   return rb3 | wg3;
 }
 
@@ -91,9 +94,9 @@ uint32_t __attribute__((optimize("O2"))) color_add(uint32_t c1, uint32_t c2, boo
 
 // fast color scale function (scales c1 as c1 * scale / 256)
 void __attribute__((optimize("O2"))) fast_color_scale(uint32_t &c1, uint8_t scale) {
-  uint32_t s = scale + 1;
-  uint32_t rb = ((( c1     & TWO_CHANNEL_MASK) * s) >> 8) &  TWO_CHANNEL_MASK;
-  uint32_t wg =  (((c1>>8) & TWO_CHANNEL_MASK) * s)       & ~TWO_CHANNEL_MASK;
+  const uint32_t s = scale + 1;
+  const uint32_t rb = ((( c1     & TWO_CHANNEL_MASK) * s) >> 8) &  TWO_CHANNEL_MASK;
+  const uint32_t wg =  (((c1>>8) & TWO_CHANNEL_MASK) * s)       & ~TWO_CHANNEL_MASK;
   c1 = rb | wg;
 }
 
@@ -133,12 +136,27 @@ uint32_t __attribute__((optimize("O2"))) color_fade(uint32_t c1, uint8_t amount,
   return c1 + addRemains;
 }
 
+#ifndef ESP8266
+void upscalePalette(const struct CRGBPalette16& srcpal16, struct CRGBPalette256& destpal256) {
+  for (int i = 1; i < 16; ++i) {
+    fill_gradient_RGB((CRGB*)&destpal256, (i-1)*17, srcpal16[i-1], i*17, srcpal16[i]);
+  }
+}
+
+CRGBPalette16 downscalePalette(const CRGBPalette256 &src) {
+  CRGBPalette16 tgt;
+  constexpr size_t maxEntries = sizeof(CRGBPalette16) / sizeof(CRGB);
+  for (size_t i = 0; i < maxEntries; i++) tgt[i] = src[i * (maxEntries + 1)];
+  return tgt;
+}
+#endif
+
 //#pragma GCC optimize ("-O0")
 
-void setRandomColor(byte* rgb)
+void setRandomColor(CRGBA &rgb)
 {
   lastRandomIndex = get_random_wheel_index(lastRandomIndex);
-  colorHStoRGB(lastRandomIndex*256,255,rgb);
+  colorHStoRGB((uint16_t)lastRandomIndex << 8, 255, rgb);
 }
 
 /*
@@ -250,32 +268,49 @@ CRGBPalette16 generateRandomPalette()  // generate fully random palette
                        CHSV(hw_random8(), hw_random8(160, 255), hw_random8(128, 255)));
 }
 
+
+static const char nameTemplate[] PROGMEM = "/palette%u.json";
+// loads custom palettes from JSON files into customPalettes vector
+// JSON file contains JSON object with 1 key "palette" containing array of RGB entries
+// format: [index, red, green, blue, index, red, green, blue, ...] or [index, "RRGGBBhex", index, "RRGGBBhex", ...]
 void loadCustomPalettes() {
-  byte tcp[72]; //support gradient palettes with up to 18 entries
-  CRGBPalette16 targetPalette;
+  std::array<byte, 72> tcp; //support gradient palettes with up to 18 entries [i, r, g, b]
   customPalettes.clear(); // start fresh
+
+  PSRAMDynamicJsonDocument doc(1536); // barely enough to fit 72 numbers
+  StaticJsonDocument<64> filter;
+  filter[F("palette")] = true;
+  size_t palCount = 0;
+
+  // before accessing file system wait for buses to become idle
+  BusManager::waitForIdle();
+
   for (unsigned index = 0; index < WLED_MAX_CUSTOM_PALETTES; index++) {
     char fileName[32];
-    sprintf_P(fileName, PSTR("/palette%u.json"), index);
-
-    StaticJsonDocument<1536> pDoc; // barely enough to fit 72 numbers
-    if (WLED_FS.exists(fileName)) {
-      DEBUGFX_PRINTF_P(PSTR("Reading palette from %s\n"), fileName);
-      if (readObjectFromFile(fileName, nullptr, &pDoc)) {
-        JsonArray pal = pDoc[F("palette")];
+    sprintf_P(fileName, nameTemplate, index);
+    File f = WLED_FS.open(fileName,"r");
+    if (f) {
+      DEBUG_PRINTF_P(PSTR("Reading palette from %s\n"), fileName);
+      doc.clear(); // make sure it is empty
+      ReadBufferingStream bufferedFile(f, 256);
+      DeserializationError err = deserializeJson(doc, bufferedFile, DeserializationOption::Filter(filter));
+      if (err == DeserializationError::Ok) {
+        JsonArray pal = doc[F("palette")];
         if (!pal.isNull() && pal.size()>3) { // not an empty palette (at least 2 entries)
-          memset(tcp, 255, sizeof(tcp));
+          tcp.fill(255); tcp[0] = 0;  // all white palette (2 entries)
+          bool endMarker = false;
           if (pal[0].is<int>() && pal[1].is<const char *>()) {
             // we have an array of index & hex strings
             size_t palSize = MIN(pal.size(), 36);
             palSize -= palSize % 2; // make sure size is multiple of 2
             for (size_t i=0, j=0; i<palSize && pal[i].as<int>()<256; i+=2) {
-              uint8_t rgbw[] = {0,0,0,0};
-              if (colorFromHexString(rgbw, pal[i+1].as<const char *>())) { // will catch non-string entires
+              CRGBA rgb(0,0,0,0);
+              if (colorFromHexString(rgb, pal[i+1].as<const char *>())) { // will catch non-string entires
                 tcp[ j ] = (uint8_t) pal[ i ].as<int>(); // index
-                for (size_t c=0; c<3; c++) tcp[j+1+c] = rgbw[c]; // only use RGB component
-                DEBUGFX_PRINTF_P(PSTR("%2u -> %3d [%3d,%3d,%3d]\n"), i, int(tcp[j]), int(tcp[j+1]), int(tcp[j+2]), int(tcp[j+3]));
+                for (size_t c=0; c<3; c++) tcp[j+1+c] = rgb[2-c]; // only use RGB component (CRGBA has b in [0] - reverse order)
+                DEBUG_PRINTF_P(PSTR("%2u -> %3d [%3d,%3d,%3d]\n"), i/2, int(tcp[j]), int(tcp[j+1]), int(tcp[j+2]), int(tcp[j+3]));
                 j += 4;
+                if (tcp[j] == 255) endMarker = true;
               }
             }
           } else {
@@ -284,28 +319,54 @@ void loadCustomPalettes() {
             for (size_t i=0; i<palSize && pal[i].as<int>()<256; i+=4) {
               tcp[ i ] = (uint8_t) pal[ i ].as<int>(); // index
               for (size_t c=0; c<3; c++) tcp[i+1+c] = (uint8_t) pal[i+1+c].as<int>();
-              DEBUGFX_PRINTF_P(PSTR("%2u -> %3d [%3d,%3d,%3d]\n"), i, int(tcp[i]), int(tcp[i+1]), int(tcp[i+2]), int(tcp[i+3]));
+              DEBUG_PRINTF_P(PSTR("%2u -> %3d [%3d,%3d,%3d]\n"), i/4, int(tcp[i]), int(tcp[i+1]), int(tcp[i+2]), int(tcp[i+3]));
+              if (tcp[i] == 255) endMarker = true;
             }
           }
-          customPalettes.push_back(targetPalette.loadDynamicGradientPalette(tcp));
+          if (!endMarker) tcp[68] = 255; // add end of palette marker (last entry has to have index 255)
+          customPalettes.push_back(tcp);
         } else {
-          DEBUGFX_PRINTLN(F("Wrong palette format."));
+          DEBUG_PRINTLN(F("Wrong palette format."));
         }
+      } else {
+        DEBUG_PRINTF_P(PSTR("Palette deserialization error: %s\n"), err.c_str());
       }
-    } else {
-      break;
+      f.close();
+      if (palCount != index) {
+        // if there is a gap in list of files rename file
+        char newName[32];
+        sprintf_P(newName, nameTemplate, palCount);
+        WLED_FS.rename(fileName, newName);
+        DEBUG_PRINTF_P(PSTR("Renamed %s to %s\n"), fileName, newName);
+      }
+      palCount++;
     }
+  }
+  savedCustomPalettes = palCount;
+  // append usermod palettes
+  UsermodManager::appendPalettes();
+}
+
+void removeCustomPalette(size_t index) {
+  char fileName[32];
+  sprintf_P(fileName, nameTemplate, index);
+  if (WLED_FS.exists(fileName)) {
+    WLED_FS.remove(fileName);
+    loadCustomPalettes();
+    cacheInvalidate++;  // we need to force refresh of UI
   }
 }
 
-void hsv2rgb(const CHSV32& hsv, uint32_t& rgb) // convert HSV (16bit hue) to RGB (32bit with white = 0)
+// convert HSV (16bit hue) to RGB (32bit with white = 0) does not affect alpha/white
+void hsv2rgb(const CHSV32& hsv, CRGBA &rgb)
 {
   unsigned int sector, f, p, q, t;
-  unsigned int h = hsv.h;
-  unsigned int s = hsv.s;
-  unsigned int v = hsv.v;
+  const unsigned int h = hsv.h;
+  const unsigned int s = hsv.s;
+  const unsigned int v = hsv.v;
+  const uint8_t a = rgb.a;
   if (s == 0) {
-    rgb = v << 16 | v << 8 | v;
+    rgb = CRGBA(v,v,v,a);
     return;
   }
   sector = h / 10923;             // 65536 / 6 = 10923
@@ -314,16 +375,17 @@ void hsv2rgb(const CHSV32& hsv, uint32_t& rgb) // convert HSV (16bit hue) to RGB
   q = (v * (255 - ((s * f) >> 16))) >> 8;
   t = (v * (255 - ((s * (65535 - f)) >> 16))) >> 8;
   switch (sector) {
-    case  0: rgb = v << 16 | t << 8 | p; break;
-    case  1: rgb = q << 16 | v << 8 | p; break;
-    case  2: rgb = p << 16 | v << 8 | t; break;
-    case  3: rgb = p << 16 | q << 8 | v; break;
-    case  4: rgb = t << 16 | p << 8 | v; break;
-    default: rgb = v << 16 | p << 8 | q; break;
+    case  0: rgb = CRGBA(v, t, p, a); break;
+    case  1: rgb = CRGBA(q, v, p, a); break;
+    case  2: rgb = CRGBA(p, v, t, a); break;
+    case  3: rgb = CRGBA(p, q, v, a); break;
+    case  4: rgb = CRGBA(t, p, v, a); break;
+    default: rgb = CRGBA(v, p, q, a); break;
   }
 }
 
-void rgb2hsv(const CRGBA& rgb, CHSV32& hsv) // convert RGB to HSV (16bit hue), much more accurate and faster than fastled version
+// convert RGB to HSV (16bit hue), much more accurate and faster than fastled version
+void rgb2hsv(const CRGBA& rgb, CHSV32& hsv)
 {
     hsv.raw = 0;
     int32_t minval, maxval, delta;
@@ -341,16 +403,8 @@ void rgb2hsv(const CRGBA& rgb, CHSV32& hsv) // convert RGB to HSV (16bit hue), m
     else hsv.h = 43690 + (10923 * (rgb.r - rgb.g)) / delta;
 }
 
-void colorHStoRGB(uint16_t hue, byte sat, byte* rgb) { //hue, sat to rgb
-  uint32_t crgb;
-  hsv2rgb(CHSV32(hue, sat, 255), crgb);
-  rgb[0] = byte((crgb) >> 16);
-  rgb[1] = byte((crgb) >> 8);
-  rgb[2] = byte(crgb);
-}
-
 //get RGB values from color temperature in K (https://tannerhelland.com/2012/09/18/convert-temperature-rgb-algorithm-code.html)
-void colorKtoRGB(uint16_t kelvin, byte* rgb) //white spectrum to rgb, calc
+void colorKtoRGB(uint16_t kelvin, CRGBA &rgb) //white spectrum to rgb, calc
 {
   int r = 0, g = 0, b = 0;
   float temp = kelvin / 100.0f;
@@ -368,36 +422,37 @@ void colorKtoRGB(uint16_t kelvin, byte* rgb) //white spectrum to rgb, calc
     b = 255;
   }
   //g += 12; //mod by Aircoookie, a bit less accurate but visibly less pinkish
-  rgb[0] = (uint8_t) constrain(r, 0, 255);
-  rgb[1] = (uint8_t) constrain(g, 0, 255);
-  rgb[2] = (uint8_t) constrain(b, 0, 255);
-  rgb[3] = 0;
+  rgb.r = (uint8_t) constrain(r, 0, 255);
+  rgb.g = (uint8_t) constrain(g, 0, 255);
+  rgb.b = (uint8_t) constrain(b, 0, 255);
+  rgb.a = 0;
 }
 
-void colorCTtoRGB(uint16_t mired, byte* rgb) //white spectrum to rgb, bins
+void colorCTtoRGB(uint16_t mired, CRGBA &rgb) //white spectrum to rgb, bins
 {
   //this is only an approximation using WS2812B with gamma correction enabled
   if (mired > 475) {
-    rgb[0]=255;rgb[1]=199;rgb[2]=92;//500
+    rgb.r=255;rgb.g=199;rgb.b=92;//500
   } else if (mired > 425) {
-    rgb[0]=255;rgb[1]=213;rgb[2]=118;//450
+    rgb.r=255;rgb.g=213;rgb.b=118;//450
   } else if (mired > 375) {
-    rgb[0]=255;rgb[1]=216;rgb[2]=118;//400
+    rgb.r=255;rgb.g=216;rgb.b=118;//400
   } else if (mired > 325) {
-    rgb[0]=255;rgb[1]=234;rgb[2]=140;//350
+    rgb.r=255;rgb.g=234;rgb.b=140;//350
   } else if (mired > 275) {
-    rgb[0]=255;rgb[1]=243;rgb[2]=160;//300
+    rgb.r=255;rgb.g=243;rgb.b=160;//300
   } else if (mired > 225) {
-    rgb[0]=250;rgb[1]=255;rgb[2]=188;//250
+    rgb.r=250;rgb.g=255;rgb.b=188;//250
   } else if (mired > 175) {
-    rgb[0]=247;rgb[1]=255;rgb[2]=215;//200
+    rgb.r=247;rgb.g=255;rgb.b=215;//200
   } else {
-    rgb[0]=237;rgb[1]=255;rgb[2]=239;//150
+    rgb.r=237;rgb.g=255;rgb.b=239;//150
   }
+  rgb.a = 0;
 }
 
 #ifndef WLED_DISABLE_HUESYNC
-void colorXYtoRGB(float x, float y, byte* rgb) //coordinates to rgb (https://www.developers.meethue.com/documentation/color-conversions-rgb-xy)
+void colorXYtoRGB(float x, float y, CRGBA &rgb) //coordinates to rgb (https://www.developers.meethue.com/documentation/color-conversions-rgb-xy)
 {
   float z = 1.0f - x - y;
   float X = (1.0f / y) * x;
@@ -448,44 +503,32 @@ void colorXYtoRGB(float x, float y, byte* rgb) //coordinates to rgb (https://www
       b = 1.0f;
     }
   }
-  rgb[0] = byte(255.0f*r);
-  rgb[1] = byte(255.0f*g);
-  rgb[2] = byte(255.0f*b);
+  rgb.r = byte(255.0f*r);
+  rgb.g = byte(255.0f*g);
+  rgb.b = byte(255.0f*b);
+  rgb.a = 0;
 }
 
-void colorRGBtoXY(const byte* rgb, float* xy) //rgb to coordinates (https://www.developers.meethue.com/documentation/color-conversions-rgb-xy)
+void colorRGBtoXY(const CRGBA &rgb, float* xy) //rgb to coordinates (https://www.developers.meethue.com/documentation/color-conversions-rgb-xy)
 {
-  float X = rgb[0] * 0.664511f + rgb[1] * 0.154324f + rgb[2] * 0.162028f;
-  float Y = rgb[0] * 0.283881f + rgb[1] * 0.668433f + rgb[2] * 0.047685f;
-  float Z = rgb[0] * 0.000088f + rgb[1] * 0.072310f + rgb[2] * 0.986039f;
+  float X = rgb.r * 0.664511f + rgb.g * 0.154324f + rgb.b * 0.162028f;
+  float Y = rgb.r * 0.283881f + rgb.g * 0.668433f + rgb.b * 0.047685f;
+  float Z = rgb.r * 0.000088f + rgb.g * 0.072310f + rgb.b * 0.986039f;
   xy[0] = X / (X + Y + Z);
   xy[1] = Y / (X + Y + Z);
 }
 #endif // WLED_DISABLE_HUESYNC
 
 //RRGGBB / WWRRGGBB order for hex
-void colorFromDecOrHexString(byte* rgb, const char* in)
-{
-  if (in[0] == 0) return;
-  char first = in[0];
-  uint32_t c = 0;
-
-  if (first == '#' || first == 'h' || first == 'H') //is HEX encoded
-  {
-    c = strtoul(in +1, NULL, 16);
-  } else
-  {
-    c = strtoul(in, NULL, 10);
-  }
-
-  rgb[0] = R(c);
-  rgb[1] = G(c);
-  rgb[2] = B(c);
-  rgb[3] = W(c);
+void colorFromDecOrHexString(CRGBA &rgb, const char* in) {
+  if (in == nullptr || in[0] == 0) return;
+  const char first = in[0];
+  const bool isHex = first == '#' || first == 'h' || first == 'H';
+  rgb = (uint32_t)strtoul(in, NULL, isHex ? 16 : 10);
 }
 
 //contrary to the colorFromDecOrHexString() function, this uses the more standard RRGGBB / RRGGBBWW order
-bool colorFromHexString(byte* rgb, const char* in) {
+bool colorFromHexString(CRGBA &rgb, const char* in) {
   if (in == nullptr) return false;
   size_t inputSize = strnlen(in, 9);
   if (inputSize != 6 && inputSize != 8) return false;
@@ -493,14 +536,10 @@ bool colorFromHexString(byte* rgb, const char* in) {
   uint32_t c = strtoul(in, NULL, 16);
 
   if (inputSize == 6) {
-    rgb[0] = (c >> 16);
-    rgb[1] = (c >>  8);
-    rgb[2] =  c       ;
+    rgb = c;
   } else {
-    rgb[0] = (c >> 24);
-    rgb[1] = (c >> 16);
-    rgb[2] = (c >>  8);
-    rgb[3] =  c       ;
+    rgb = c >> 8;
+    rgb.a = c & 0xFF;
   }
   return true;
 }
@@ -522,16 +561,16 @@ static inline float maxf(float v, float w)
 uint32_t colorBalanceFromKelvin(uint16_t kelvin, uint32_t rgb)
 {
   //remember so that slow colorKtoRGB() doesn't have to run for every setPixelColor()
-  static byte correctionRGB[4] = {0,0,0,0};
+  static CRGBA correctionRGB(0,0,0,0);
   static uint16_t lastKelvin = 0;
   if (lastKelvin != kelvin) colorKtoRGB(kelvin, correctionRGB);  // convert Kelvin to RGB
   lastKelvin = kelvin;
-  byte rgbw[4];
-  rgbw[0] = ((uint16_t) correctionRGB[0] * R(rgb)) /255; // correct R
-  rgbw[1] = ((uint16_t) correctionRGB[1] * G(rgb)) /255; // correct G
-  rgbw[2] = ((uint16_t) correctionRGB[2] * B(rgb)) /255; // correct B
-  rgbw[3] =                                W(rgb);
-  return RGBW32(rgbw[0],rgbw[1],rgbw[2],rgbw[3]);
+  CRGBA rgbw;
+  rgbw.r = ((uint16_t) correctionRGB.r * R(rgb)) /255; // correct R
+  rgbw.g = ((uint16_t) correctionRGB.g * G(rgb)) /255; // correct G
+  rgbw.b = ((uint16_t) correctionRGB.b * B(rgb)) /255; // correct B
+  rgbw.a =                               W(rgb);
+  return rgbw.color32;
 }
 
 //approximates a Kelvin color temperature from an RGB color.
@@ -601,7 +640,7 @@ uint32_t NeoGammaWLEDMethod::Correct32(uint32_t color)
   uint8_t r = R(color);
   uint8_t g = G(color);
   uint8_t b = B(color);
-  return RGBW32(gammaT[r], gammaT[g], gammaT[b], gammaT[w]);
+  return RGBW32(Correct(r), Correct(g), Correct(b), Correct(w));
 }
 
 uint32_t nullGamma32(uint32_t c) {

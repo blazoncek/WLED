@@ -71,8 +71,8 @@ static void onMqttMessage(char* topic, char* payload, AsyncMqttClientMessageProp
   }
 
   if (index == 0) {                       // start (1st partial packet or the only packet)
-    p_free(payloadStr);                   // release buffer if it exists
-    payloadStr = static_cast<char*>(p_malloc(total+1)); // allocate new buffer
+    d_free(payloadStr);                   // release buffer if it exists
+    payloadStr = static_cast<char*>(d_malloc(total+1)); // allocate new buffer
   }
   if (payloadStr == nullptr) return;      // buffer not allocated
 
@@ -97,7 +97,7 @@ static void onMqttMessage(char* topic, char* payload, AsyncMqttClientMessageProp
     } else {
       // Non-Wled Topic used here. Probably a usermod subscribed to this topic.
       UsermodManager::onMqttMessage(topic, payloadStr);
-      p_free(payloadStr);
+      d_free(payloadStr);
       payloadStr = nullptr;
       return;
     }
@@ -128,7 +128,7 @@ static void onMqttMessage(char* topic, char* payload, AsyncMqttClientMessageProp
     // topmost topic (just wled/MAC)
     parseMQTTBriPayload(payloadStr);
   }
-  p_free(payloadStr);
+  d_free(payloadStr);
   payloadStr = nullptr;
 }
 
@@ -173,7 +173,7 @@ void publishMqtt()
   snprintf_P(subuf, sizeof(subuf), sTopicFormat, MQTT_MAX_TOPIC_LEN, mqttDeviceTopic, "g");
   mqtt->publish(subuf, 0, retainMqttMsg, s);         // optionally retain message (#2263)
 
-  sprintf_P(s, PSTR("#%06X"), (colPri[3] << 24) | (colPri[0] << 16) | (colPri[1] << 8) | (colPri[2]));
+  sprintf_P(s, PSTR("#%06X"), colPri.color32);
   snprintf_P(subuf, sizeof(subuf), sTopicFormat, MQTT_MAX_TOPIC_LEN, mqttDeviceTopic, "c");
   mqtt->publish(subuf, 0, retainMqttMsg, s);         // optionally retain message (#2263)
 
@@ -185,7 +185,7 @@ void publishMqtt()
   bufferPrint pbuf(buf.data(), buf.size());
   XML_response(pbuf);
   snprintf_P(subuf, sizeof(subuf), sTopicFormat, MQTT_MAX_TOPIC_LEN, mqttDeviceTopic, "v");
-  mqtt->publish(subuf, 0, retainMqttMsg, buf.data(), pbuf.size());   // optionally retain message (#2263)
+  mqtt->publish(subuf, 0, retainMqttMsg, pbuf.data(), pbuf.size());   // optionally retain message (#2263)
 }
 
 
@@ -196,7 +196,7 @@ bool initMqtt()
   if (!mqttEnabled || mqttServer[0] == 0 || !WLED_CONNECTED) return false;
 
   if (mqtt == nullptr) {
-    void *ptr = p_malloc(sizeof(AsyncMqttClient));
+    void *ptr = d_malloc(sizeof(AsyncMqttClient));
     mqtt = new (ptr) AsyncMqttClient(); // use placement new (into PSRAM), client will never be deleted
     if (!mqtt) return false;
     mqtt->onMessage(onMqttMessage);

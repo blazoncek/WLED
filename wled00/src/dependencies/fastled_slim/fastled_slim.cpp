@@ -210,6 +210,12 @@ void fill_gradient_RGB(CRGB* colors, uint32_t num, const CRGB& c1, const CRGB& c
   fill_gradient_RGB(colors, twothirds, c3,      last, c4);
 }
 
+void UpscalePalette(const struct CRGBPalette16& srcpal16, struct CRGBPalette256& destpal256) {
+  for( int i = 0; i < 256; ++i) {
+    destpal256[(uint8_t)(i)] = ColorFromPalette(srcpal16, i);
+  }
+}
+
 // 1:1 replacement of fastled function optimized for ESP, slightly faster, more accurate and uses less flash (~ -200bytes)
 // Palette (CRGBPalette16) is constructed from 16 CRGB elements and can produce 255 individual color entries which may be blended.
 // Blending also occurs between the 16th and 1st elements when blendType is LINEARBLEND, producing wrap-around palette.
@@ -245,24 +251,39 @@ CRGB __attribute__((optimize("O2"))) ColorFromPalette(const CRGBPalette16& pal, 
   return CRGB(red1, green1, blue1);
 }
 
+CRGB __attribute__((optimize("O2"))) ColorFromPalette(const CRGBPalette256& pal, uint8_t index, uint8_t brightness, TBlendType blendType) {
+  const CRGB* entry = &(pal[0]) + index;
+  unsigned red1   = entry->r;
+  unsigned green1 = entry->g;
+  unsigned blue1  = entry->b;
+  if (brightness < 255) { // note: zero checking could be done to return black but that is hardly ever used so it is omitted
+    // actually color_fade(c1, brightness)
+    const uint32_t scale = brightness + 1; // adjust for rounding (bitshift)
+    red1   = (red1   * scale) >> 8;
+    green1 = (green1 * scale) >> 8;
+    blue1  = (blue1  * scale) >> 8;
+  }
+  return CRGB(red1, green1, blue1);
+}
+
+/*
 // palette blending
 void nblendPaletteTowardPalette(CRGBPalette16& current, const CRGBPalette16& target, uint8_t maxChanges) {
-  uint8_t* p1;
-  uint8_t* p2;
+  uint8_t* p1 = (uint8_t*)current.entries;
+  uint8_t* p2 = (uint8_t*)target.entries;
   size_t changes = 0;
-  p1 = (uint8_t*)current.entries;
-  p2 = (uint8_t*)target.entries;
-  const size_t totalChannels = sizeof(CRGBPalette16);
+  constexpr size_t totalChannels = sizeof(CRGBPalette16);
   for (size_t i = 0; i < totalChannels; ++i) {
     if (p1[i] == p2[i]) continue; // if the values are equal, no changes are needed
-    if (p1[i] < p2[i]) ++p1[i]; // if the current value is less than the target, increase it by one
-    if (p1[i] > p2[i]) { // if the current value is greater than the target, increase it by one (or two if it's still greater).
+    if (p1[i] < p2[i]) ++p1[i];   // if the current value is less than the target, increase it by one
+    else if (p1[i] > p2[i]) {     // if the current value is greater than the target, increase it by one (or two if it's still greater).
       --p1[i];
       if (p1[i] > p2[i]) --p1[i];
     }
     if (++changes >= maxChanges) break;
   }
 }
+*/
 
 // cubic ease function (S-curve: 3x^2 - 2x^3 = x^2*(3-2x))
 // 8-bit

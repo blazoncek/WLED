@@ -79,10 +79,31 @@ extern byte realtimeMode;           // used in getMappedPixelIndex()
   #define FAIR_DATA_PER_SEG 320   // 5k by default
 #elif defined(CONFIG_IDF_TARGET_ESP32S2)
   #define MAX_NUM_SEGMENTS  20
-  #define FAIR_DATA_PER_SEG 768   // 15k by default (S2 is short on free RAM)
+  #ifdef BOARD_HAS_PSRAM
+  #define FAIR_DATA_PER_SEG 1024  // 32k by default
+  #else
+  #define FAIR_DATA_PER_SEG 768   // 24k by default (S2 is short on free RAM)
+  #endif
+#elif defined(CONFIG_IDF_TARGET_ESP3232)
+  #define MAX_NUM_SEGMENTS  32    // warning: going beyond 32 may consume too much RAM for stable operation
+  #ifdef BOARD_HAS_PSRAM
+  #define FAIR_DATA_PER_SEG 3096  // 96k by default
+  #else
+  #define FAIR_DATA_PER_SEG 2048  // 64k by default
+  #endif
 #else
   #define MAX_NUM_SEGMENTS  32    // warning: going beyond 32 may consume too much RAM for stable operation
+  #ifdef BOARD_HAS_PSRAM
+  #define FAIR_DATA_PER_SEG 2048  // 64k by default
+  #else
   #define FAIR_DATA_PER_SEG 1536  // 48k by default
+  #endif
+#endif
+
+#ifdef ESP8266
+  #define CRGBPaletteD CRGBPalette16
+#else
+  #define CRGBPaletteD CRGBPalette256
 #endif
 
 /* How much data bytes all segments combined may allocate */
@@ -95,6 +116,11 @@ extern byte realtimeMode;           // used in getMappedPixelIndex()
 #define SEGENV           (*strip._currentSegment)
 #define SEGCOLOR(x)      Segment::getCurrentColor(x)
 #define SEGPALETTE       Segment::getCurrentPalette()
+#ifdef ESP8266
+#define SEGPALETTE16     SEGPALETTE
+#else
+#define SEGPALETTE16     downscalePalette(Segment::getCurrentPalette())
+#endif
 #define SEGLEN           Segment::vLength()
 #define SEG_W            Segment::vWidth()
 #define SEG_H            Segment::vHeight()
@@ -140,7 +166,7 @@ extern byte realtimeMode;           // used in getMappedPixelIndex()
 #define FX_MODE_BLINK                    1
 #define FX_MODE_BREATH                   2
 #define FX_MODE_COLOR_WIPE               3
-//#define FX_MODE_COLOR_WIPE_RANDOM        4  // candidate for removal (was Wipe; use Wipe with check 3)
+#define FX_MODE_2DTWINKLES               4  // (was Wipe Random; use Wipe with check 3)
 #define FX_MODE_RANDOM_COLOR             5
 //#define FX_MODE_COLOR_SWEEP              6  // candidate for removal (was Sweep; use Wipe with check 1)
 #define FX_MODE_DYNAMIC                  7
@@ -169,11 +195,11 @@ extern byte realtimeMode;           // used in getMappedPixelIndex()
 //#define FX_MODE_CHASE_RAINBOW           30  // candidate for removal (was Chase Rainbow; use Chase with check 1 & check 3)
 #define FX_MODE_CHASE_FLASH             31
 #define FX_MODE_CHASE_FLASH_RANDOM      32
-//#define FX_MODE_CHASE_RAINBOW_WHITE     33  // candidate for removal (was Chase Rainbow White; use Chase with check 1 & check 2 & check 3)
+#define FX_MODE_2DANALOGCLOCK           33  // was Chase Rainbow White; use Chase with check 1 & check 2 & check 3
 #define FX_MODE_COLORFUL                34
 #define FX_MODE_TRAFFIC_LIGHT           35
-//#define FX_MODE_COLOR_SWEEP_RANDOM      36  // candidate for removal (was Sweep Random; use Wipe with check 1 & check 3)
-//#define FX_MODE_RUNNING_COLOR           37  // candidate for removal (use Theater)
+//#define FX_MODE_COLOR_SWEEP_RANDOM      36  // FX_MODE_PARTICLEGALAXY
+//#define FX_MODE_RUNNING_COLOR           37  // FX_MODE_PARTICLEVOLCANO
 #define FX_MODE_AURORA                  38
 #define FX_MODE_RUNNING_RANDOM          39
 #define FX_MODE_LARSON_SCANNER          40
@@ -183,20 +209,20 @@ extern byte realtimeMode;           // used in getMappedPixelIndex()
 #define FX_MODE_TETRIX                  44  //was Merry Christmas prior to 0.12.0 (use "Chase 2" with Red/Green)
 #define FX_MODE_FIRE_FLICKER            45
 #define FX_MODE_GRADIENT                46
-//#define FX_MODE_LOADING                 47  // candidate for removal (use Gradient with check 1)
+//#define FX_MODE_LOADING                 47  // FX_MODE_PARTICLEVORTEX
 #define FX_MODE_ROLLINGBALLS            48  //was Police before 0.14
 #define FX_MODE_FAIRY                   49  //was Police All prior to 0.13.0-b6 (use "Two Dots" with Red/Blue and full intensity)
 #define FX_MODE_TWO_DOTS                50
 #define FX_MODE_FAIRYTWINKLE            51  //was Two Areas prior to 0.13.0-b6 (use "Two Dots" with full intensity)
-//#define FX_MODE_RUNNING_DUAL            52  // candidate for removal (use Running)
-//#define FX_MODE_HALLOWEEN               53  // removed in 0.14!
+//#define FX_MODE_RUNNING_DUAL            52  // FX_MODE_PARTICLEFIREWORKS
+#define FX_MODE_IMAGE                   53  //was Haloween until 0.14
 #define FX_MODE_TRICOLOR_CHASE          54
 #define FX_MODE_TRICOLOR_WIPE           55
 #define FX_MODE_TRICOLOR_FADE           56
 #define FX_MODE_LIGHTNING               57
 #define FX_MODE_ICU                     58
 #define FX_MODE_MULTI_COMET             59
-//#define FX_MODE_DUAL_LARSON_SCANNER     60  // candidate for removal (use Scanner with with check 1)
+//#define FX_MODE_DUAL_LARSON_SCANNER     60  // FX_MODE_PARTICLEPERLIN
 #define FX_MODE_RANDOM_CHASE            61
 #define FX_MODE_OSCILLATE               62
 #define FX_MODE_PRIDE_2015              63
@@ -213,33 +239,33 @@ extern byte realtimeMode;           // used in getMappedPixelIndex()
 #define FX_MODE_COLORTWINKLE            74
 #define FX_MODE_LAKE                    75
 #define FX_MODE_METEOR                  76
-//#define FX_MODE_METEOR_SMOOTH           77  // candidate for removal (use Meteor with check 1)
+//#define FX_MODE_METEOR_SMOOTH           77  // FX_MODE_PARTICLEPIT
 #define FX_MODE_RAILWAY                 78
 #define FX_MODE_RIPPLE                  79
 #define FX_MODE_TWINKLEFOX              80
-//#define FX_MODE_TWINKLECAT              81  // candidate for removal (use Twinklefox with check 3)
+//#define FX_MODE_TWINKLECAT              81  // FX_MODE_PARTICLEBOX
 #define FX_MODE_HALLOWEEN_EYES          82
 #define FX_MODE_STATIC_PATTERN          83
 #define FX_MODE_TRI_STATIC_PATTERN      84
 #define FX_MODE_SPOTS                   85
-//#define FX_MODE_SPOTS_FADE              86  // candidate for removal (use Spots with check 1)
+//#define FX_MODE_SPOTS_FADE              86  // FX_MODE_PARTICLEATTRACTOR
 #define FX_MODE_GLITTER                 87
 #define FX_MODE_CANDLE                  88
 #define FX_MODE_STARBURST               89
 #define FX_MODE_EXPLODING_FIREWORKS     90
 #define FX_MODE_BOUNCINGBALLS           91
 #define FX_MODE_SINELON                 92
-//#define FX_MODE_SINELON_DUAL            93  // candidate for removal (use sinelon)
-//#define FX_MODE_SINELON_RAINBOW         94  // candidate for removal (use sinelon)
+//#define FX_MODE_SINELON_DUAL            93  // FX_MODE_PARTICLEIMPACT
+//#define FX_MODE_SINELON_RAINBOW         94  // FX_MODE_PARTICLEWATERFALL
 #define FX_MODE_POPCORN                 95
 #define FX_MODE_DRIP                    96
 #define FX_MODE_PLASMA                  97
 #define FX_MODE_PERCENT                 98
-//#define FX_MODE_RIPPLE_RAINBOW          99  // candidate for removal (use ripple)
+//#define FX_MODE_RIPPLE_RAINBOW          99  // FX_MODE_PARTICLESPRAY
 #define FX_MODE_HEARTBEAT              100
 #define FX_MODE_PACIFICA               101
-//#define FX_MODE_CANDLE_MULTI           102  // candidate for removal (use candle with multi select)
-//#define FX_MODE_SOLID_GLITTER          103  // candidate for removal (use glitter)
+//#define FX_MODE_CANDLE_MULTI           102  // FX_MODE_PARTICLEGHOSTRIDER
+//#define FX_MODE_SOLID_GLITTER          103  // FX_MODE_PARTICLEBLOBS
 #define FX_MODE_SUNRISE                104
 #define FX_MODE_PHASED                 105
 #define FX_MODE_TWINKLEUP              106
@@ -299,7 +325,7 @@ extern byte realtimeMode;           // used in getMappedPixelIndex()
 #ifndef WLED_DISABLE_PARTICLESYSTEM2D
 #define FX_MODE_PARTICLEVOLCANO         37
 #define FX_MODE_PARTICLEFIREWORKS       52
-#define FX_MODE_PARTICLEVORTEX          53
+#define FX_MODE_PARTICLEVORTEX          47
 #define FX_MODE_PARTICLEPERLIN          60
 #define FX_MODE_PARTICLEPIT             77
 #define FX_MODE_PARTICLEBOX             81
@@ -316,7 +342,7 @@ extern byte realtimeMode;           // used in getMappedPixelIndex()
   #define FX_MODE_PARTICLEGHOSTRIDER     102
   #define FX_MODE_PARTICLEBLOBS          103
 #endif
-#define FX_MODE_PARTICLEGALAXY         109
+#define FX_MODE_PARTICLEGALAXY          36
 #endif
 /*
 // particle 1D
@@ -402,9 +428,163 @@ typedef enum mapping1D2D {
 
 class WS2812FX;
 
-// segment, 80 bytes
+// segment, 76 bytes
 class Segment {
   public:
+    // duplicate segment parameters as a named structure for external use (JSON, etc.)
+    struct Parameters {
+      CRGBA    colors[NUM_COLORS];
+      uint16_t start;
+      uint16_t stop;
+      uint16_t startY;
+      uint16_t stopY;
+      uint16_t offset;
+      union {
+        uint16_t options; //bit pattern
+        struct {
+          bool    selected   : 1;  //     0 : selected
+          bool    reverse    : 1;  //     1 : reversed
+          bool    on         : 1;  //     2 : is On
+          bool    mirror     : 1;  //     3 : mirrored
+          bool    freeze     : 1;  //     4 : paused/frozen
+          bool    reset      : 1;  //     5 : indicates that Segment runtime requires reset
+          bool    reverse_y  : 1;  //     6 : reversed Y (2D)
+          bool    mirror_y   : 1;  //     7 : mirrored Y (2D)
+          bool    transpose  : 1;  //     8 : transposed (2D, swapped X & Y)
+          uint8_t map1D2D    : 3;  //  9-11 : mapping for 1D effect on 2D (0-use as strip, 1-expand vertically, 2-circular/arc, 3-rectangular/corner, ...)
+          bool    zoomWrap   : 1;  //    12 : zoom/rotate wraparound (2D)
+          bool    zoomMirror : 1;  //    13 : zoom/rotate mirror (2D)
+          uint8_t set        : 2;  // 14-15 : 0-3 UI segment sets/groups
+        };
+      };
+      uint8_t  grouping, spacing;
+      uint8_t  mode, palette;
+      uint8_t  opacity, cct;
+      uint8_t  speed, intensity;
+      uint8_t  custom1, custom2;
+      struct {
+        uint8_t custom3 : 5;        // reduced range slider (0-31)
+        bool    check1  : 1;        // checkmark 1
+        bool    check2  : 1;        // checkmark 2
+        bool    check3  : 1;        // checkmark 3
+      };
+      uint8_t   blendMode;          // segment blending modes: top, bottom, add, subtract, difference, multiply, divide, lighten, darken, screen, overlay, hardlight, softlight, dodge, burn, stenci, hue, saturation, value
+      struct {
+        uint8_t zoomAmount  : 4;  // zoom amount (0-15)
+        uint8_t rotateSpeed : 4;  // rotation speed (0-15)
+      };
+      bool modeDefaults;
+
+      //Parameters() { memset(this, 0, sizeof(*this)); }  // "clear everything" constructor
+      Parameters(Parameters &par) = delete;             // no copy constructor
+      Parameters(Parameters &&par) = default;           // default move constructor
+      Parameters(const Segment &seg) {
+        for (size_t i = 0; i < NUM_COLORS; i++) colors[i] = seg.colors[i];
+        start = seg.start;
+        stop = seg.stop;
+        offset = seg.offset;
+        grouping = seg.grouping;
+        spacing = seg.spacing;
+        startY = seg.startY;
+        stopY = seg.stopY;
+        options = seg.options & 0b1111111111011111U; // never store "reset" flag
+        mode = seg.mode;
+        palette = seg.palette;
+        opacity = seg.opacity;
+        cct = seg.cct;
+        speed = seg.speed;
+        intensity = seg.intensity;
+        custom1 = seg.custom1;
+        custom2 = seg.custom2;
+        custom3 = seg.custom3;
+        check1 = seg.check1;
+        check2 = seg.check2;
+        check3 = seg.check3;
+        blendMode = seg.blendMode;
+        zoomAmount = seg.zoomAmount;
+        rotateSpeed = seg.rotateSpeed;
+        modeDefaults = false;
+      }
+      uint8_t differsFrom(const Segment& b) const {
+        uint8_t d = 0;
+        if (start != b.start)             d |= SEG_DIFFERS_BOUNDS;
+        if (stop != b.stop)               d |= SEG_DIFFERS_BOUNDS;
+        if (offset != b.offset)           d |= SEG_DIFFERS_GSO;
+        if (grouping != b.grouping)       d |= SEG_DIFFERS_GSO;
+        if (spacing != b.spacing)         d |= SEG_DIFFERS_GSO;
+        if (opacity != b.opacity)         d |= SEG_DIFFERS_BRI;
+        if (mode != b.mode)               d |= SEG_DIFFERS_FX;
+        if (speed != b.speed)             d |= SEG_DIFFERS_FX;
+        if (intensity != b.intensity)     d |= SEG_DIFFERS_FX;
+        if (palette != b.palette)         d |= SEG_DIFFERS_FX;
+        if (custom1 != b.custom1)         d |= SEG_DIFFERS_FX;
+        if (custom2 != b.custom2)         d |= SEG_DIFFERS_FX;
+        if (custom3 != b.custom3)         d |= SEG_DIFFERS_FX;
+        if (check1 != b.check1)           d |= SEG_DIFFERS_FX;
+        if (check2 != b.check2)           d |= SEG_DIFFERS_FX;
+        if (check3 != b.check3)           d |= SEG_DIFFERS_FX;
+        if (startY != b.startY)           d |= SEG_DIFFERS_BOUNDS;
+        if (stopY != b.stopY)             d |= SEG_DIFFERS_BOUNDS;
+        if (blendMode != b.blendMode)     d |= SEG_DIFFERS_OPT;
+        if (zoomAmount != b.zoomAmount)   d |= SEG_DIFFERS_OPT;
+        if (rotateSpeed != b.rotateSpeed) d |= SEG_DIFFERS_OPT;
+        //bit pattern: (msb first)
+        // [set:2,] rotate:1, zoom:1, mapping:3, transposed, mirrorY, reverseY, [reset,] paused, mirrored, on, reverse, [selected]
+        if ((options & 0b0011111111011110U) != (b.options & 0b0011111111011110U)) d |= SEG_DIFFERS_OPT; // ignore "set", "reset" and "selected"
+        if ((options & 0x0001U) != (b.options & 0x0001U))                         d |= SEG_DIFFERS_SEL;
+        if ((options & 0xC000U) != (b.options & 0xC000U))                         d |= SEG_DIFFERS_SET;
+        for (unsigned i = 0; i < NUM_COLORS; i++) if (colors[i] != b.colors[i])   d |= SEG_DIFFERS_COL;
+        return d;
+      }
+    };
+
+  private:
+
+    CRGBA *pixels;                    // pixel data
+
+    // transition data, holds values during transition (76 bytes)
+    struct Transition {
+      Segment      *_oldSegment;          // previous segment environment (may be nullptr if effect did not change)
+      unsigned long _start;               // must accommodate millis()
+      CRGBA         _colors[NUM_COLORS];  // current colors
+      CRGBPalette16 _palT;                // temporary palette (slowly being morphed from old to new; 48 bytes)
+      uint16_t      _dur;                 // duration of transition in ms
+      uint16_t      _progress;            // transition progress (0-65535); pre-calculated from _start & _dur in handleTransition()
+      uint8_t       _prevPaletteBlends;   // number of previous palette blends (there are max 255 blends possible)
+      uint8_t       _palette, _bri, _cct; // palette ID, brightness and CCT at the start of transition (brightness will be 0 if segment was off)
+      Transition(Transition &p) = delete;
+      Transition(Transition &&p) = delete;
+      Transition(uint16_t dur=750)
+      : _oldSegment(nullptr)
+      , _start(millis())
+      , _colors{0,0,0}
+      , _palT(CRGBPalette16(CRGB::Black))
+      , _dur(dur)
+      , _progress(0)
+      , _prevPaletteBlends(0)
+      , _palette(0)
+      , _bri(0)
+      , _cct(0)
+      {}
+      ~Transition() {
+        DEBUGFX_PRINTF_P(PSTR("-- Destroying transition: %p\n"), this);
+        if (_oldSegment) delete _oldSegment;
+      }
+    } *_t;
+
+  public:
+
+    byte     *data;         // effect data pointer
+    char     *name;         // segment name
+
+    // runtime data
+    mutable unsigned long next_time;  // millis() of next update
+    mutable uint32_t step;  // custom "step" var
+    mutable uint32_t call;  // call counter
+    mutable uint16_t aux0;  // custom var
+    mutable uint16_t aux1;  // custom var
+
+    // duplicating Parameters structure to be accessible without intermediate struct name
     CRGBA    colors[NUM_COLORS];  // primary, secondary, tertiary colors (are considered opaque (0xffRRGGBB) if segment has no white channel)
     uint16_t start;   // start index / start X coordinate 2D (left)
     uint16_t stop;    // stop index / stop X coordinate 2D (right); segment is invalid if stop == 0
@@ -412,7 +592,7 @@ class Segment {
     uint16_t stopY;   // stop Y coordinate 2D (bottom); there should be no more than 255 rows
     uint16_t offset;  // offset for 1D effects (effect will wrap around)
     union {
-      mutable uint16_t options; //bit pattern: msb first: [transposed mirrorY reverseY] transitional (tbd) paused needspixelstate mirrored on reverse selected
+      mutable uint16_t options; //bit pattern: msb first
       struct {
         mutable bool selected : 1;  //     0 : selected
         bool    reverse       : 1;  //     1 : reversed
@@ -432,10 +612,8 @@ class Segment {
     uint8_t  grouping, spacing;
     uint8_t  opacity,  cct;       // 0==1900K, 255==10091K
     // effect data
-    uint8_t  mode;
-    uint8_t  palette;
-    uint8_t  speed;
-    uint8_t  intensity;
+    uint8_t  mode, palette;
+    uint8_t  speed, intensity;
     uint8_t  custom1,  custom2;   // custom FX parameters/sliders
     struct {
       uint8_t custom3 : 5;        // reduced range slider (0-31)
@@ -443,25 +621,16 @@ class Segment {
       bool    check2  : 1;        // checkmark 2
       bool    check3  : 1;        // checkmark 3
     };
-    uint8_t   blendMode;          // segment blending modes: top, bottom, add, subtract, difference, multiply, divide, lighten, darken, screen, overlay, hardlight, softlight, dodge, burn
+    uint8_t   blendMode;          // segment blending modes: top, bottom, add, subtract, difference, multiply, divide, lighten, darken, screen, overlay, hardlight, softlight, dodge, burn, stenci, hue, saturation, value
     struct {
       uint8_t zoomAmount    : 4;  // zoom amount (0-15)
       uint8_t rotateSpeed   : 4;  // rotation speed (0-15)
     };
-    char     *name;               // segment name
-
-    // runtime data
-    mutable unsigned long next_time;  // millis() of next update
-    mutable uint32_t step;  // custom "step" var
-    mutable uint32_t call;  // call counter
-    mutable uint16_t aux0;  // custom var
-    mutable uint16_t aux1;  // custom var
-    byte     *data; // effect data pointer
 
     static uint16_t maxWidth, maxHeight;  // these define matrix width & height (max. segment dimensions)
 
   private:
-    CRGBA *pixels;                    // pixel data
+
     uint16_t _dataLen;                // size of FX data buffer (in bytes, max 64k)
     uint8_t  _default_palette;        // palette number that gets assigned to pal0
     union {
@@ -470,7 +639,6 @@ class Segment {
         bool    _isRGB    : 1;
         bool    _hasW     : 1;
         bool    _isCCT    : 1;
-        bool    _manualW  : 1;
       };
     };
     mutable uint16_t _rotatedAngle;    // current rotation angle (2D)
@@ -480,7 +648,7 @@ class Segment {
     static unsigned      _vLength;            // 1D dimension used for current effect
     static unsigned      _vWidth, _vHeight;   // 2D dimensions used for current effect
     static CRGBA         _currentColors[NUM_COLORS]; // colors used for current effect (faster access from effect functions)
-    static CRGBPalette16 _currentPalette;     // palette used for current effect (includes transition, used in color_from_palette())
+    static CRGBPaletteD  _currentPalette;     // palette used for current effect (includes transition, used in color_from_palette())
     static CRGBPalette16 _randomPalette;      // actual random palette
     static CRGBPalette16 _newRandomPalette;   // target random palette
     static uint16_t      _lastPaletteChange;  // last random palette change time (in seconds)
@@ -489,52 +657,46 @@ class Segment {
     static uint16_t      _clipStart, _clipStop;
     static uint8_t       _clipStartY, _clipStopY;
 
-    // transition data, holds values during transition (76 bytes)
-    struct Transition {
-      Segment      *_oldSegment;          // previous segment environment (may be nullptr if effect did not change)
-      unsigned long _start;               // must accommodate millis()
-      CRGBA         _colors[NUM_COLORS];  // current colors
-      CRGBPalette16 _palT;                // temporary palette (slowly being morphed from old to new; 48 bytes)
-      uint16_t      _dur;                 // duration of transition in ms
-      uint16_t      _progress;            // transition progress (0-65535); pre-calculated from _start & _dur in handleTransition()
-      uint8_t       _prevPaletteBlends;   // number of previous palette blends (there are max 255 blends possible)
-      uint8_t       _palette, _bri, _cct; // palette ID, brightness and CCT at the start of transition (brightness will be 0 if segment was off)
-      Transition(uint16_t dur=750)
-      : _oldSegment(nullptr)
-      , _start(millis())
-      , _colors{0,0,0}
-      , _palT(CRGBPalette16(CRGB::Black))
-      , _dur(dur)
-      , _progress(0)
-      , _prevPaletteBlends(0)
-      , _palette(0)
-      , _bri(0)
-      , _cct(0)
-      {}
-      ~Transition() {
-        DEBUGFX_PRINTF_P(PSTR("-- Destroying transition: %p\n"), this);
-        if (_oldSegment) delete _oldSegment;
-      }
-    } *_t;
+    inline void reallocatePixelBuffer() {
+      // allocate frame buffer after matrix has been set up (gaps!)
+      // use IRAM/PSRAM if available: there is no significant perfomance impact between PSRAM and DRAM on S2/S3 with OPI or QSPI PSRAM for this buffer
+      d_free(pixels);
+      #ifdef CONFIG_IDF_TARGET_ESP32
+      // classic ESP32 has a write-through PSRAM cache making it slow for write operations
+      pixels = static_cast<CRGBA*>(allocate_buffer(length() * sizeof(CRGBA), BFRALLOC_PREFER_DRAM | BFRALLOC_NOBYTEACCESS | BFRALLOC_CLEAR));
+      #else
+      pixels = static_cast<CRGBA*>(allocate_buffer(length() * sizeof(CRGBA), (length() > 512 ? BFRALLOC_PREFER_PSRAM : BFRALLOC_PREFER_DRAM) | BFRALLOC_NOBYTEACCESS | BFRALLOC_CLEAR));
+      #endif
+    }
+
+    void cleanup() {
+      // clean destination
+      stopTransition(); // also erases _t
+      #ifdef WLED_ENABLE_GIF
+      if (mode == FX_MODE_IMAGE) endImagePlayback(this);
+      #endif
+      clearName();      // free name buffer
+      deallocateData(); // free runtime data
+      d_free(pixels);   // free pixel buffer
+      pixels = nullptr;
+    }
 
   protected:
+
+    void apply(const Parameters &par);
 
     inline static unsigned getUsedSegmentData()            { return Segment::_usedSegmentData; }
     inline static void     addUsedSegmentData(int len)     { Segment::_usedSegmentData += len; }
 
     inline CRGBA *getPixels() const                                                     { return pixels; }
-    inline void  setPixelColorRaw(unsigned i, CRGBA c) const                            { pixels[i] = c; }
-    inline void  addPixelColorRaw(unsigned i, CRGBA c) const                            { pixels[i] = pixels[i].add(c); }           // pixels[i].nadd(c); will crash ESP
-    inline void  blendPixelColorRaw(unsigned i, CRGBA c, uint8_t b) const               { pixels[i].nblend(c, b); }
-    inline void  fadePixelColorRaw(unsigned i, uint8_t b) const                         { pixels[i] = pixels[i].scale8_video(b); }  // pixels[i].nscale8(b); will crash ESP
+    inline void  setPixelColorRaw(unsigned i, const CRGBA &c) const                     { pixels[i] = c; }
     inline CRGBA getPixelColorRaw(unsigned i) const                                     { return pixels[i]; };
+    void setStripPixelColor(unsigned i, const CRGBA &c) const;
   #ifndef WLED_DISABLE_2D
     inline static unsigned XY(unsigned x, unsigned y)                                   { return x + y*Segment::vWidth(); }
-    inline void  setPixelColorXYRaw(unsigned x, unsigned y, CRGBA c) const              { pixels[XY(x,y)] = c; }
-    inline void  addPixelColorXYRaw(unsigned x, unsigned y, CRGBA c) const              { pixels[XY(x,y)] = pixels[XY(x,y)].add(c); }           // pixels[XY(x,y)].nadd(c); will crash ESP
-    inline void  blendPixelColorXYRaw(unsigned x, unsigned y, CRGBA c, uint8_t b) const { pixels[XY(x,y)].nblend(c, b); }
-    inline void  fadePixelColorXYRaw(unsigned x, unsigned y, uint8_t b) const           { pixels[XY(x,y)] = pixels[XY(x,y)].scale8_video(b); }  // pixels[XY(x,y)].nscale8(b); will crash ESP
+    inline void  setPixelColorXYRaw(unsigned x, unsigned y, const CRGBA &c) const       { pixels[XY(x,y)] = c; }
     inline CRGBA getPixelColorXYRaw(unsigned x, unsigned y) const                       { return pixels[XY(x,y)]; };
+    void setStripPixelColorXY(unsigned x, unsigned y, const CRGBA &c) const;
   #endif
     void resetIfRequired();         // sets all SEGENV variables to 0 and clears data buffer
 
@@ -551,61 +713,12 @@ class Segment {
     inline uint16_t progress() const          { return isInTransition() ? _t->_progress : 0xFFFFU; } // relies on handleTransition() to update progression variable
     inline Segment *getOldSegment() const     { return isInTransition() ? _t->_oldSegment : nullptr; }
 
-    static void setClippingRect(int startX, int stopX, int startY = 0, int stopY = 1);
+    static void setClippingRect(unsigned startX, unsigned stopX, unsigned startY = 0, unsigned stopY = 1);
     static void handleRandomPalette();
 
   public:
 
-    Segment(uint16_t sStart=0, uint16_t sStop=30, uint16_t sStartY = 0, uint16_t sStopY = 1)
-    : colors{DEFAULT_COLOR,BLACK,BLACK}
-    , start(sStart)
-    , stop(sStop > sStart ? sStop : sStart+1) // minimum length is 1
-    , startY(sStartY)
-    , stopY(sStopY > sStartY ? sStopY : sStartY+1) // minimum height is 1
-    , offset(0)
-    , options(SELECTED | SEGMENT_ON | ZOOM_WRAP | ZOOM_MIRROR) // default: selected, on, zoom wrap & mirror
-    , grouping(1)
-    , spacing(0)
-    , opacity(255)
-    , cct(127)
-    , mode(DEFAULT_MODE)
-    , palette(0)
-    , speed(DEFAULT_SPEED)
-    , intensity(DEFAULT_INTENSITY)
-    , custom1(DEFAULT_C1)
-    , custom2(DEFAULT_C2)
-    , custom3(DEFAULT_C3)
-    , check1(false)
-    , check2(false)
-    , check3(false)
-    , blendMode(0)    // top blend mode
-    , zoomAmount(8)   // no zoom
-    , rotateSpeed(0)  // no rotation
-    , name(nullptr)
-    , next_time(0)
-    , step(0)
-    , call(0)
-    , aux0(0)
-    , aux1(0)
-    , data(nullptr)
-    , _dataLen(0)
-    , _default_palette(6) // PartyColors
-    , _capabilities(0)
-    , _rotatedAngle(0)
-    , _t(nullptr)
-    {
-      DEBUGFX_PRINTF_P(PSTR("-- Creating segment: %p [%d,%d:%d,%d]\n"), this, (int)start, (int)stop, (int)startY, (int)stopY);
-      // allocate render buffer (always entire segment), prefer IRAM/PSRAM. Note: impact on FPS with PSRAM buffer is low (<2% with QSPI PSRAM) on S2/S3
-      pixels = static_cast<CRGBA*>(allocate_buffer(length() * sizeof(CRGBA), BFRALLOC_PREFER_PSRAM | BFRALLOC_NOBYTEACCESS | BFRALLOC_CLEAR));
-      if (!pixels) {
-        //clear();
-        DEBUGFX_PRINTLN(F("!!! Not enough RAM for pixel buffer !!!"));
-        extern byte errorFlag;
-        errorFlag = ERR_NORAM_PX;
-        stop = 0; // mark segment as inactive/invalid
-      }
-    }
-
+    Segment(uint16_t sStart = 0, uint16_t sStop = 30, uint16_t sStartY = 0, uint16_t sStopY = 1);
     Segment(const Segment &orig); // copy constructor
     Segment(Segment &&orig) noexcept; // move constructor
 
@@ -617,10 +730,7 @@ class Segment {
       DEBUGFX_PRINTF_P(PSTR(" T[%p]"), _t);
       DEBUGFX_PRINTLN();
       #endif
-      clearName();
-      deallocateData();
-      p_free(pixels);
-      if (_t) stopTransition();
+      cleanup();
     }
 
     Segment& operator= (const Segment &orig); // copy assignment
@@ -633,11 +743,10 @@ class Segment {
     inline bool     getOption(uint8_t n)   const { return ((options >> n) & 0x01); }
     inline bool     isSelected()           const { return selected; }
     inline bool     isInTransition()       const { return _t != nullptr; }
-    inline bool     isActive()             const { return stop > start && pixels; }
+    inline bool     isActive()             const { return stop > start; }
     inline bool     hasRGB()               const { return _isRGB; }
-    inline bool     hasWhite()             const { return _hasW; }
+    inline bool     hasWhite()             const { return _hasW; }                            // will be false if Auto-white calculation is not Dual or None
     inline bool     isCCT()                const { return _isCCT; }
-    inline bool     isWmanual()            const { return _manualW; }
     inline uint16_t width()                const { return stop > start ? (stop - start) : 0; }// segment width in physical pixels (length if 1D)
     inline uint16_t height()               const { return stopY - startY; }                   // segment height (if 2D) in physical pixels (it *is* always >=1)
     inline uint16_t length()               const { return width() * height(); }               // segment length (count) in physical pixels
@@ -651,8 +760,8 @@ class Segment {
     inline static unsigned vWidth()                        { return Segment::_vWidth; }
     inline static unsigned vHeight()                       { return Segment::_vHeight; }
     inline static CRGBA getCurrentColor(unsigned i)        { return Segment::_currentColors[i<NUM_COLORS?i:0];}
-    inline static const CRGBPalette16 &getCurrentPalette() { return Segment::_currentPalette; }
-    CRGBPalette16 &loadPalette(CRGBPalette16 &tgt, uint8_t pal);  // required public for populating palette previews in JSON
+    inline static const CRGBPaletteD &getCurrentPalette()  { return Segment::_currentPalette; }
+    CRGBPaletteD &loadPalette(CRGBPaletteD &tgt, uint8_t pal);  // required public for populating palette previews in JSON
 
     inline void setDrawDimensions() const { Segment::_vWidth = virtualWidth(); Segment::_vHeight = virtualHeight(); Segment::_vLength = virtualLength(); }
 
@@ -688,16 +797,11 @@ class Segment {
     // 1D strip
     uint16_t virtualLength() const;
     uint16_t maxMappingLength() const;
-    [[gnu::hot]] void setPixelColor(int n, CRGBA c) const; // set relative pixel within segment with color
-    inline void setPixelColor(unsigned n, CRGBA c) const                        { setPixelColor(int(n), c); }
-    inline void setPixelColor(int n, byte r, byte g, byte b, byte w = 0) const  { setPixelColor(n, CRGBA(r,g,b)); }
-    void setRawPixelColor(unsigned i, CRGBA col) const                          { if (i < length()) setPixelColorRaw(i, col); }
-    #ifdef WLED_USE_AA_PIXELS
-    void setPixelColor(float i, CRGBA c, bool aa = true) const;
-    inline void setPixelColor(float i, uint8_t r, uint8_t g, uint8_t b, uint8_t w = 0, bool aa = true) const { setPixelColor(i, CRGBA(r,g,b), aa); }
-    #endif
-    [[gnu::hot]] bool isPixelClipped(int i) const;
-    [[gnu::hot]] CRGBA getPixelColor(int i) const;
+    [[gnu::hot]] bool isPixelClipped(unsigned i) const;
+    [[gnu::hot]] CRGBA getPixelColor(unsigned i) const;
+    [[gnu::hot]] void setPixelColor(unsigned n, CRGBA c) const; // set relative pixel within segment with color
+    inline void setPixelColor(unsigned n, byte r, byte g, byte b, byte w = 0) const { setPixelColor(n, CRGBA(r,g,b)); }
+    inline void setRawPixelColor(unsigned i, CRGBA col) const                       { if (i < length()) setPixelColorRaw(i, col); }
     // 1D support functions (some implement 2D as well)
     #ifdef WLED_DISABLE_2D
     inline void blur(uint8_t amount, bool smear = false) const { blur1D(amount, smear); }
@@ -705,18 +809,18 @@ class Segment {
     void blur(uint8_t amount, bool smear = false) const;
     #endif
     void blur1D(uint8_t amount, bool smear = false) const;
-    void clear() const { fill(BLACK); } // clear segment
+    void clear() const { fill(CRGBA(0,0,0,0)); } // clear segment
     void fill(CRGBA c) const;
     void fade_out(uint8_t r) const;
     void fadeToSecondaryBy(uint8_t fadeBy) const;
     void fadeToBlackBy(uint8_t fadeBy) const;
-    inline void blendPixelColor(int n, CRGBA color, uint8_t blend) const        { setPixelColor(n, getPixelColor(n).nblend(color, blend)); }
-    inline void addPixelColor(int n, CRGBA color, bool preserveCR = true) const { setPixelColor(n, getPixelColor(n).add(color, preserveCR)); }
-    inline void addPixelColor(int n, byte r, byte g, byte b, byte w = 0, bool preserveCR = true) const
-                                                                                { addPixelColor(n, CRGBA(r,g,b), preserveCR); }
-    inline void fadePixelColor(uint16_t n, uint8_t fade) const                  { setPixelColor(n, getPixelColor(n).nscale8_video(fade)); }
+    void fadeOut(uint8_t fadeBy) const;
+    inline void blendPixelColor(unsigned n, CRGBA color, uint8_t blend) const         { setPixelColor(n, getPixelColor(n).nblend(color, blend)); }
+    inline void addPixelColor(unsigned n, CRGBA color, bool preserveCR = true) const  { setPixelColor(n, getPixelColor(n).add(color, preserveCR)); }
+    inline void scalePixelColor(unsigned n, uint8_t fade) const                       { setPixelColor(n, getPixelColor(n).nscale8_video(fade)); }
+    inline void fadePixelColor(unsigned n, uint8_t fade) const                        { setPixelColor(n, getPixelColor(n).nfadeOut(fade)); }
     [[gnu::hot]] CRGBA color_from_palette(uint16_t, bool mapping, bool moving, uint8_t mcol, uint8_t pbri = 255) const;
-    inline CRGBA color_wheel(uint8_t pos) const                                 { return color_from_palette(pos, false, true, 255); };
+    inline CRGBA color_wheel(uint8_t pos) const                                       { return color_from_palette(pos, false, true, 255); };
     // 2D matrix
     unsigned virtualWidth()  const;       // segment width in virtual pixels (accounts for groupping and spacing)
     unsigned virtualHeight() const;       // segment height in virtual pixels (accounts for groupping and spacing)
@@ -728,55 +832,56 @@ class Segment {
     #endif
     }
   #ifndef WLED_DISABLE_2D
-    inline bool is2D() const                                                            { return (width()>1 && height()>1); }
-    [[gnu::hot]] void setPixelColorXY(int x, int y, CRGBA c) const; // set relative pixel within segment with color
-    inline void setPixelColorXY(unsigned x, unsigned y, CRGBA c) const                  { setPixelColorXY(int(x), int(y), c); }
-    inline void setPixelColorXY(int x, int y, byte r, byte g, byte b, byte w = 0) const { setPixelColorXY(x, y, CRGBA(r,g,b)); }
-    [[gnu::hot]] bool isPixelXYClipped(int x, int y) const;
-    [[gnu::hot]] CRGBA getPixelColorXY(int x, int y) const;
-    // 2D support functions
-    inline void blendPixelColorXY(uint16_t x, uint16_t y, CRGBA color, uint8_t blend) const { setPixelColorXY(x, y, getPixelColorXY(x,y).nblend(color, blend)); }
-    inline void addPixelColorXY(int x, int y, CRGBA color, bool preserveCR = true) const    { setPixelColorXY(x, y, getPixelColorXY(x,y).add(color, preserveCR)); }
-    inline void addPixelColorXY(int x, int y, byte r, byte g, byte b, byte w = 0, bool preserveCR = true)
+    inline bool is2D() const                                                                { return (width()>1 && height()>1); }
+    [[gnu::hot]] bool isPixelXYClipped(unsigned x, unsigned y) const;
+    [[gnu::hot]] CRGBA getPixelColorXY(unsigned x, unsigned y) const;
+    [[gnu::hot]] void setPixelColorXY(unsigned x, unsigned y, CRGBA c) const; // set relative pixel within segment with color
+    inline void setPixelColorXY(unsigned x, unsigned y, byte r, byte g, byte b, byte w = 0) const { setPixelColorXY(x, y, CRGBA(r,g,b)); }
+    inline void blendPixelColorXY(unsigned x, unsigned y, CRGBA color, uint8_t blend) const { setPixelColorXY(x, y, getPixelColorXY(x,y).nblend(color, blend)); }
+    inline void addPixelColorXY(unsigned x, unsigned y, CRGBA color, bool preserveCR = true) const { setPixelColorXY(x, y, getPixelColorXY(x,y).add(color, preserveCR)); }
+    inline void addPixelColorXY(unsigned x, unsigned y, byte r, byte g, byte b, byte w = 0, bool preserveCR = true)
                                                                                             { addPixelColorXY(x, y, CRGBA(r,g,b), preserveCR); }
-    inline void fadePixelColorXY(uint16_t x, uint16_t y, uint8_t fade) const                { setPixelColorXY(x, y, getPixelColorXY(x,y).nscale8_video(fade)); }
-    inline void blurCols(fract8 blur_amount, bool smear = false) const                      { blur2D(0, blur_amount, smear); } // blur all columns (50% faster than full 2D blur)
-    inline void blurRows(fract8 blur_amount, bool smear = false) const                      { blur2D(blur_amount, 0, smear); } // blur all rows (50% faster than full 2D blur)
+    inline void scalePixelColorXY(unsigned x, unsigned y, uint8_t fade) const               { setPixelColorXY(x, y, getPixelColorXY(x,y).nscale8_video(fade)); }
+    inline void fadePixelColorXY(unsigned x, unsigned y, uint8_t fade) const                { setPixelColorXY(x, y, getPixelColorXY(x,y).nfadeOut(fade)); }
+    // 2D support functions
+    inline void blurCols(uint8_t blur_amount, bool smear = false) const                     { blur2D(0, blur_amount, smear); } // blur all columns (50% faster than full 2D blur)
+    inline void blurRows(uint8_t blur_amount, bool smear = false) const                     { blur2D(blur_amount, 0, smear); } // blur all rows (50% faster than full 2D blur)
     //void box_blur(unsigned r = 1U, bool smear = false); // 2D box blur
     void blur2D(uint8_t blur_x, uint8_t blur_y, bool smear = false) const;
     void moveX(int delta, bool wrap = false) const;
     void moveY(int delta, bool wrap = false) const;
     void move(unsigned dir, unsigned delta, bool wrap = false) const;
-    void fillEllipse(int16_t cx, int16_t cy, uint16_t rx, uint16_t ry, CRGBA color, bool wrapX = false, bool wrapY = false) const; //coodinates and radii are in 10.6 fixed point notation
-    inline void fillCircle(int16_t cx, int16_t cy, uint16_t r, CRGBA color, bool wrap = false) const { fillEllipse(cx, cy, r, r, color, wrap, wrap); } // coodinates and radii are in 10.6 fixed point notation
+    void drawEllipse(int16_t cx, int16_t cy, uint16_t rx, uint16_t ry, CRGBA color, bool fill = false, bool wrapX = false, bool wrapY = false, uint8_t blurRadius = 0) const; // coordinates and radii are in 10.6 fixed point notation
+    inline void fillEllipse(int16_t cx, int16_t cy, uint16_t rx, uint16_t ry, CRGBA color, bool wrapX = false, bool wrapY = false) const { drawEllipse(cx, cy, rx, ry, color, true, wrapX, wrapY); }
+    inline void fillCircle(int16_t cx, int16_t cy, uint16_t r, CRGBA color, bool wrap = false) const { drawEllipse(cx, cy, r, r, color, true, wrap, wrap); } // coodinates and radii are in 10.6 fixed point notation
     void drawCircle(int16_t cx, int16_t cy, uint16_t radius, CRGBA c, bool soft = false, bool wrapX = false, bool wrapY = false) const; // coodinates and radii are in 10.6 fixed point notation
-    void drawEllipse(int16_t cx, int16_t cy, uint16_t rx, uint16_t ry, CRGBA color, bool wrapX = false, bool wrapY = false) const; // coodinates and radii are in 10.6 fixed point notation
-    void drawLine(uint16_t x0, uint16_t y0, uint16_t x1, uint16_t y1, CRGBA c, bool soft = false) const;
-    void drawCharacter(unsigned char chr, int16_t x, int16_t y, uint8_t w, uint8_t h, CRGBA color, CRGBA col2 = 0, int8_t rotate = 0) const;
+    void hardEllipse(int16_t cx, int16_t cy, uint16_t rx, uint16_t ry, CRGBA color, bool wrapX = false, bool wrapY = false) const; // coodinates and radii are in 10.6 fixed point notation
+    void drawLine(uint16_t x0, uint16_t y0, uint16_t x1, uint16_t y1, const CRGBA &c1, const CRGBA &c2, bool soft = false) const;
+    void drawCharacter(unsigned char chr, int16_t x, int16_t y, uint8_t w, uint8_t h, const CRGBA &color, const CRGBA &col2 = CRGBA(), int8_t rotate = 0, uint8_t fade = 0) const;
     void setWuPixelColor(uint32_t x, uint32_t y, CRGBA c) const; // set Wu anti-aliased pixel at (x,y) in 16.8 fixed point notation
   #else
     inline bool is2D() const                                                            { return false; }
-    inline void setPixelColorXY(int x, int y, CRGBA c) const                            { setPixelColor(x, c); }
-    inline void setPixelColorXY(unsigned x, unsigned y, CRGBA c) const                  { setPixelColor(int(x), c); }
-    inline void setPixelColorXY(int x, int y, byte r, byte g, byte b, byte w = 0) const { setPixelColor(x, CRGBA(r,g,b)); }
-    inline bool isPixelXYClipped(int x, int y) const                                    { return isPixelClipped(x); }
-    inline CRGBA getPixelColorXY(int x, int y) const                                    { return getPixelColor(x); }
-    inline void blendPixelColorXY(uint16_t x, uint16_t y, CRGBA c, uint8_t blend) const { blendPixelColor(x, c, blend); }
-    inline void addPixelColorXY(int x, int y, CRGBA color, bool saturate = false) const { addPixelColor(x, color, saturate); }
-    inline void addPixelColorXY(int x, int y, byte r, byte g, byte b, byte w = 0, bool saturate = false) const { addPixelColor(x, CRGBA(r,g,b), saturate); }
-    inline void fadePixelColorXY(uint16_t x, uint16_t y, uint8_t fade) const            { fadePixelColor(x, fade); }
+    inline bool isPixelXYClipped(unsigned x, unsigned y) const                          { return isPixelClipped(x); }
+    inline CRGBA getPixelColorXY(unsigned x, unsigned y) const                          { return getPixelColor(x); }
+    inline void setPixelColorXY(unsigned x, unsigned y, CRGBA c) const                  { setPixelColor(x, c); }
+    inline void setPixelColorXY(unsigned x, unsigned y, byte r, byte g, byte b, byte w = 0) const { setPixelColor(x, CRGBA(r,g,b)); }
+    inline void blendPixelColorXY(unsigned x, unsigned y, CRGBA c, uint8_t blend) const { blendPixelColor(x, c, blend); }
+    inline void addPixelColorXY(unsigned x, unsigned y, CRGBA color, bool saturate = false) const { addPixelColor(x, color, saturate); }
+    inline void addPixelColorXY(unsigned x, unsigned y, byte r, byte g, byte b, byte w = 0, bool saturate = false) const { addPixelColor(x, CRGBA(r,g,b), saturate); }
+    inline void fadePixelColorXY(unsigned x, unsigned y, uint8_t fade) const            { fadePixelColor(x, fade); }
     //inline void box_blur(unsigned i, bool vertical, fract8 blur_amount) {}
     inline void blur2D(uint8_t blur_x, uint8_t blur_y, bool smear = false) {}
-    inline void blurCols(fract8 blur_amount, bool smear = false) { blur(blur_amount, smear); } // blur all columns (50% faster than full 2D blur)
-    inline void blurRows(fract8 blur_amount, bool smear = false) {}
+    inline void blurCols(uint8_t blur_amount, bool smear = false) { blur(blur_amount, smear); } // blur all columns (50% faster than full 2D blur)
+    inline void blurRows(uint8_t blur_amount, bool smear = false) {}
     inline void moveX(int delta, bool wrap = false) {}
     inline void moveY(int delta, bool wrap = false) {}
     inline void move(uint8_t dir, uint8_t delta, bool wrap = false) {}
+    inline void drawEllipse(int16_t cx, int16_t cy, uint16_t rx, uint16_t ry, CRGBA c, bool fill = false, bool wrapX = false, bool wrapY = false, uint8_t blurRadius = 0) {}
     inline void fillEllipse(int16_t cx, int16_t cy, uint16_t rx, uint16_t ry, CRGBA c, bool wrapX = false, bool wrapY = false) {}
     inline void drawCircle(int16_t cx, int16_t cy, uint16_t radius, CRGBA c, bool soft = false, bool wrapX = false, bool wrapY = false) {}
-    inline void drawEllipse(int16_t cx, int16_t cy, uint16_t rx, uint16_t ry, CRGBA c, bool wrapX = false, bool wrapY = false) {}
-    inline void drawLine(uint16_t x0, uint16_t y0, uint16_t x1, uint16_t y1, CRGBA c, bool soft = false) {}
-    inline void drawCharacter(unsigned char chr, int16_t x, int16_t y, uint8_t w, uint8_t h, CRGBA color, CRGBA = 0, int8_t = 0) {}
+    inline void hardEllipse(int16_t cx, int16_t cy, uint16_t rx, uint16_t ry, CRGBA c, bool wrapX = false, bool wrapY = false) {}
+    inline void drawLine(uint16_t x0, uint16_t y0, uint16_t x1, uint16_t y1, const CRGBA &c1, const CRGBA &c2, bool soft = false) {}
+    inline void drawCharacter(unsigned char chr, int16_t x, int16_t y, uint8_t w, uint8_t h, const CRGBA &color, const CRGBA &col2 = CRGBA(), int8_t = 0) {}
     inline void setWuPixelColor(uint32_t x, uint32_t y, CRGBA c) {}
   #endif
 
@@ -814,7 +919,6 @@ class WS2812FX {
       milliAmpsAvg(0),
       // true private variables
       _pixels(nullptr),
-      _pixelCCT(nullptr),
       _suspend(false),
       _brightness(DEFAULT_BRIGHTNESS),
       _length(DEFAULT_LED_COUNT),
@@ -845,7 +949,6 @@ class WS2812FX {
 
     ~WS2812FX() {
       d_free(_pixels);
-      d_free(_pixelCCT); // just in case
       d_free(customMappingTable);
       _mode.clear();
       _modeData.clear();
@@ -869,7 +972,7 @@ class WS2812FX {
       resetSegments(),                            // marks all segments for reset
       makeAutoSegments(bool forceReset = false),  // will create segments based on configured outputs
       fixInvalidSegments(),                       // fixes incorrect segment configuration
-      blendSegment(const Segment &topSegment) const,    // blends topSegment into pixels
+      blendSegment(const Segment &topSegment, uint8_t *pixelsCCT) const,    // blends topSegment into pixels
       show(),                                     // initiates LED output
       setTargetFps(unsigned fps),
       setupEffectData(),                          // add default effects to the list; defined in FX.cpp
@@ -878,16 +981,22 @@ class WS2812FX {
     inline void reallocatePixelBuffer() {
       // allocate frame buffer after matrix has been set up (gaps!)
       // use IRAM/PSRAM if available: there is no measurable perfomance impact between PSRAM and DRAM on S2/S3 with QSPI PSRAM for this buffer
-      p_free(_pixels);
+      d_free(_pixels);
+      #ifdef CONFIG_IDF_TARGET_ESP32
+      // classic ESP32 has a write-through PSRAM cache making it slow for write operations
+      _pixels = static_cast<uint32_t*>(allocate_buffer(getLengthTotal() * sizeof(uint32_t), BFRALLOC_PREFER_DRAM | BFRALLOC_NOBYTEACCESS | BFRALLOC_CLEAR));
+      #else
       _pixels = static_cast<uint32_t*>(allocate_buffer(getLengthTotal() * sizeof(uint32_t), BFRALLOC_PREFER_PSRAM | BFRALLOC_NOBYTEACCESS | BFRALLOC_CLEAR));
+      #endif
     }
 
-    inline void setPixelColor(unsigned n, uint32_t c) const   { if (n < getLengthTotal()) _pixels[n] = c; }  // paints absolute strip pixel with index n and color c
     inline void resetTimebase()                               { timebase = 0UL - millis(); }
+    inline void setPixelColor(unsigned n, uint32_t c) const   { if (n < getLengthTotal()) _pixels[n] = c; }  // paints absolute strip pixel with index n and color c
     inline void setPixelColor(unsigned n, uint8_t r, uint8_t g, uint8_t b, uint8_t w = 0) const
                                                               { setPixelColor(n, RGBW32(r,g,b,w)); }
     inline void setPixelColor(unsigned n, CRGB c) const       { setPixelColor(n, c.red, c.green, c.blue); }
-    inline void fill(uint32_t c) const                        { for (size_t i = 0; i < getLengthTotal(); i++) setPixelColor(i, c); } // fill whole strip with color (inline)
+    inline void setPixelColor(unsigned n, CRGBA c) const      { setPixelColor(n, (uint32_t)c); }
+    inline void fill(uint32_t c) const                        { for (size_t i = 0; i < getLengthTotal(); i++) _pixels[i] = c; } // fill whole strip with color (inline)
     inline void trigger()                                     { _triggered = true; }  // Forces the next frame to be computed on all active segments.
     inline void setShowCallback(show_callback cb)             { _callback = cb; }
     inline void setTransition(uint16_t t)                     { _transitionDur = t; } // sets transition time (in ms)
@@ -899,7 +1008,8 @@ class WS2812FX {
     void calcMilliAmpsAvg();
     void restartRuntime();
     void setTransitionMode(bool t);
-    void addSegmentGeometryUpdate(uint8_t id, uint16_t sStart, uint16_t sStop, uint8_t grp = 1, uint8_t spc = 0, uint16_t ofs = UINT16_MAX, uint16_t sStartY = 0, uint16_t sStopY = 1, uint8_t m12 = 0);
+    void addSegmentUpdate(uint8_t id, Segment::Parameters &par);
+    void applySegmentUpdates(); // applies segment geometry updates (if any) to all segments
 
     bool checkSegmentAlignment() const;
     bool deserializeMap(unsigned n = 0);
@@ -926,7 +1036,7 @@ class WS2812FX {
     inline uint8_t getSegmentsNum() const   { return _segments.size(); }  // returns currently present segments
     inline uint8_t getCurrSegmentId() const { return _segment_index; }    // returns current segment index (only valid while strip.isServicing())
     inline uint8_t getMainSegmentId() const { return _mainSegment; }      // returns main segment index
-    inline uint8_t getTargetFps() const     { return _targetFps; }        // returns rough FPS value for las 2s interval
+    inline uint8_t getTargetFps() const     { return _targetFps; }        // returns rough FPS value for last 2s interval
     inline uint8_t getModeCount() const     { return _modeCount; }        // returns number of registered modes/effects
 
     uint16_t getLengthPhysical() const;
@@ -980,11 +1090,10 @@ class WS2812FX {
     std::vector<Panel> panel;
 #endif
 
-    void setUpMatrix();     // sets up automatic matrix ledmap from panel configuration
-
     inline void     setPixelColorXY(unsigned x, unsigned y, uint32_t c) const { setPixelColor(y * Segment::maxWidth + x, c); }
     inline void     setPixelColorXY(unsigned x, unsigned y, byte r, byte g, byte b, byte w = 0) const { setPixelColorXY(x, y, RGBW32(r,g,b,w)); }
     inline void     setPixelColorXY(unsigned x, unsigned y, CRGB c) const     { setPixelColorXY(x, y, c.r, c.g, c.b); }
+    inline void     setPixelColorXY(unsigned x, unsigned y, CRGBA c) const    { setPixelColorXY(x, y, (uint32_t)c); }
     inline uint32_t getPixelColorXY(unsigned x, unsigned y) const             { return getPixelColor(y * Segment::maxWidth + x); }
 
   // end 2D support
@@ -1003,7 +1112,6 @@ class WS2812FX {
 
   private:
     uint32_t *_pixels;
-    uint8_t  *_pixelCCT;
     std::vector<Segment> _segments;
 
     volatile bool _suspend;
@@ -1043,7 +1151,9 @@ class WS2812FX {
 
     unsigned long _lastShow;
 
-    void applySegmentGeometryUpdates(); // applies segment geometry updates (if any) to all segments
+#ifndef WLED_DISABLE_2D
+    bool setUpMatrix();                 // sets up automatic matrix ledmap from panel configuration
+#endif
 
     friend class Segment;
 };

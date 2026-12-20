@@ -46,9 +46,6 @@ make_unique(Args&&... args)
   #define DEBUGBUS_PRINTF_P(x...)
 #endif
 
-//colors.cpp
-uint16_t approximateKelvinFromRGB(uint32_t rgb);
-
 #define GET_BIT(var,bit)    (((var)>>(bit))&0x01)
 #define SET_BIT(var,bit)    ((var)|=(uint16_t)(0x0001<<(bit)))
 #define UNSET_BIT(var,bit)  ((var)&=(~(uint16_t)(0x0001<<(bit))))
@@ -115,7 +112,7 @@ uint16_t approximateKelvinFromRGB(uint32_t rgb);
 #define TYPE_LPD6803             54
 #define TYPE_HD108               55
 #define TYPE_2PIN_MAX            63
-//Digital types (Hub75 matrix) (64-71)
+//Digital types (Hub75 matrix) (64-79)
 #if defined(WLED_ENABLE_HUB75MATRIX) && (defined(CONFIG_IDF_TARGET_ESP32) || defined(CONFIG_IDF_TARGET_ESP32S2) || defined(CONFIG_IDF_TARGET_ESP32S3))
 #define TYPE_HUB75MATRIX_MIN     64
 #if defined(CONFIG_IDF_TARGET_ESP32S3)
@@ -123,15 +120,19 @@ uint16_t approximateKelvinFromRGB(uint32_t rgb);
 #define TYPE_HUB75MATRIX_MOONHUB 65           //MoonHub75 board
 #define TYPE_HUB75MATRIX_S3      66           //plain S3 Hub75 matrix board
 #define TYPE_HUB75HD_WF2         67           //Huidu HD-WF2 (S3 without PSRAM!!)
-#define TYPE_HUB75SEENGREAT      68           //Seengreat v2
+#define TYPE_HUB75SEENGREA2      68           //Seengreat v2
+#define TYPE_HUB75WAVESHARE      69           //Waveshare ESP32-S3-RGB-Matrix
+#define TYPE_HUB75SEENGREAT      70           //Seengreat v1
 #elif defined(CONFIG_IDF_TARGET_ESP32S2)
 #define TYPE_HUB75MATRIX_S2DRIVE 64           //S2 drive (https://www.ledclub.net/2025/03/15/esp32-s2-drive-p4-80x40-led-matrix/)
 #elif defined(CONFIG_IDF_TARGET_ESP32)
 #define TYPE_HUB75MATRIX_TRINITY 64           //Trinity/ElectroDragon ESP32 board (https://esp32trinity.com/, https://www.electrodragon.com/product/rgb-matrix-panel-drive-interface-board-for-esp32-dma/)
 #define TYPE_HUB75MATRIX_FORUM   65           //ESP32 Forum/SmartMatrix board (https://github.com/rorosaurus/esp32-hub75-driver)
+#define TYPE_HUB75SEENGREAT      66           //Seengreat v1
+#define TYPE_HUB75SEENGREA2      67           //Seengreat v2
 #endif
-#define TYPE_HUB75MATRIX_CUSTOM  71           //custom pins defined in hub75pin.json file (manually uploaded, contains JSON array of pin numbers; no validation performed)
-#define TYPE_HUB75MATRIX_MAX     71
+#define TYPE_HUB75MATRIX_CUSTOM  79           //custom pins defined in hub75pin.json file (manually uploaded, contains JSON array of pin numbers; no validation performed)
+#define TYPE_HUB75MATRIX_MAX     79
 #endif
 //Network types (master broadcast) (80-95)
 #define TYPE_VIRTUAL_MIN         80
@@ -235,6 +236,7 @@ class Bus {
     inline  bool     hasRGB() const                             { return _hasRgb; }
     inline  bool     hasWhite() const                           { return _hasWhite; }
     inline  bool     hasCCT() const                             { return _hasCCT; }
+    inline  bool     hasCurrentLimiter() const                  { return hasCurrentLimiter(_type); }
     inline  bool     isDigital() const                          { return isDigital(_type); }
     inline  bool     is2Pin() const                             { return is2Pin(_type); }
     inline  bool     isOnOff() const                            { return isOnOff(_type); }
@@ -258,7 +260,7 @@ class Bus {
     inline  uint8_t  getBrightnessFactor() const                { return _scale; }
 
     static inline std::vector<LEDType> getLEDTypes()            { return {{TYPE_NONE, "", PSTR("None")}}; } // not used. just for reference for derived classes
-    static constexpr size_t   getNumberOfPins(uint8_t type)     { return isUsermod(type) || isHub75(type) ? 5 : isVirtual(type) ? 4 : isPWM(type) ? numPWMPins(type) : is2Pin(type) + 1; } // credit @PaoloTK
+    static constexpr size_t   getNumberOfPins(uint8_t type)     { return isUsermod(type) ? 5 : isVirtual(type) || isHub75(type) ? 4 : isPWM(type) ? numPWMPins(type) : is2Pin(type) + 1; } // credit @PaoloTK
     static constexpr size_t   getNumberOfChannels(uint8_t type) { return hasWhite(type) + 3*hasRGB(type) + hasCCT(type); }
     static constexpr bool hasRGB(uint8_t type) {
       return !((type >= TYPE_WS2812_1CH && type <= TYPE_WS2812_WWA) || type == TYPE_ANALOG_1CH || type == TYPE_ANALOG_2CH || type == TYPE_ONOFF);
@@ -275,6 +277,9 @@ class Bus {
               type == TYPE_ANALOG_2CH    || type == TYPE_ANALOG_5CH ||
               type == TYPE_FW1906        || type == TYPE_WS2805     ||
               type == TYPE_SM16825;
+    }
+    static constexpr bool hasCurrentLimiter(uint8_t type) {
+      return  type == TYPE_APA102 || type == TYPE_HD108 /*|| type == TYPE_TM1814 || type == TYPE_SM16825*/;
     }
     static constexpr bool  isTypeValid(uint8_t type)  { return (type > 15 && type < 128); }
     static constexpr bool  isDigital(uint8_t type)    { return (type >= TYPE_DIGITAL_MIN && type <= TYPE_DIGITAL_MAX) || is2Pin(type); }
@@ -354,6 +359,7 @@ class BusDigital : public Bus {
     void setStatusPixel(uint32_t c) override;
     [[gnu::hot]] void setPixelColor(unsigned pix, uint32_t c) override;
     void setColorOrder(uint8_t colorOrder) override;
+    void setBrightness(uint8_t brightness) override;
     uint8_t  getColorOrder() const override  { return _colorOrder; }
     size_t   getPins(uint8_t* pinArray = nullptr) const override;
     unsigned skippedLeds() const override    { return _skip; }
@@ -375,15 +381,17 @@ class BusDigital : public Bus {
   private:
     void    *_busPtr;
     uint32_t _busPowerSum;
+    const uint16_t _milliAmpsMax;
+    const uint16_t _currentStepMax;
+    const uint8_t  _milliAmpsPerLed;
+    const uint8_t  _skip;
     uint16_t _frequencykHz;
-    uint16_t _milliAmpsMax;
     uint16_t _milliAmpsLimit;
+    uint16_t _currentStep; // APA102/HD108/SM16825 current limiter value (in steps 1-31); TM1814 (in steps 1-63 ~ 7mA-38mA)
     uint8_t  _pins[2];
-    uint8_t  _skip;
     uint8_t  _colorOrder;
     uint8_t  _iType;
-    uint8_t  _milliAmpsPerLed;
-    bool     _consistent; // RMT bus needs consistent buffers otherwise skipped LEDs or gaps may show random colors
+    uint8_t  _pixelScaling; // pixel brightness scaling factor (Q0.8 factional part of Q16.8 (or Q8.8))
 
     static uint16_t _milliAmpsTotal; // is overwitten/recalculated on each show()
 
@@ -460,7 +468,7 @@ class BusNetwork : public Bus {
     void   show() override;
     void   cleanup();
     #ifdef ARDUINO_ARCH_ESP32
-    void   resolveHostname();
+    void   resolveHostname(bool force = false);
     const String getCustomText() const override { return _hostname; }
     #endif
 
@@ -491,6 +499,7 @@ class BusHub75Matrix : public Bus {
     [[gnu::hot]] void setPixelColor(unsigned pix, uint32_t c) override;
     void show() override;
     void setBrightness(uint8_t b) override;
+    uint8_t  getColorOrder() const override  { return _colorOrder; }
     uint16_t getFrequency() const override;
     size_t getPins(uint8_t* pinArray = nullptr) const override;
     size_t getBusSize() const override;
@@ -507,9 +516,11 @@ class BusHub75Matrix : public Bus {
 
   private:
     unsigned _matrixWidth;
-    //byte *_ledsDirty;
     MatrixPanel_I2S_DMA *display;
     VirtualMatrixPanel  *virtualDisp;
+    uint8_t _chainType;
+    uint8_t _colorOrder;
+    uint8_t _rows, _cols; // number of rows and columns of panels
     static uint8_t _customPins[14]; // another option would be to allocate memory dynamically (if needed), but this is simpler for now
 };
 #endif
@@ -527,12 +538,21 @@ struct BusConfig {
   uint8_t autoWhite;
   uint8_t pins[OUTPUT_MAX_PINS] = {255, 255, 255, 255, 255};
   uint16_t frequency;
-  uint8_t milliAmpsPerLed;
+  uint16_t milliAmpsPerLed;
   uint16_t milliAmpsMax;
   String text;
   uint8_t scale;
 
-  BusConfig(uint8_t busType, uint8_t* ppins, uint16_t pstart = 0, uint16_t len = DEFAULT_LED_COUNT, uint8_t pcolorOrder = COL_ORDER_GRB, bool rev = false, uint8_t skip = 0, byte aw=RGBW_MODE_MANUAL_ONLY, uint16_t clock_kHz=0U, uint8_t maPerLed=LED_MILLIAMPS_DEFAULT, uint16_t maMax=ABL_MILLIAMPS_DEFAULT, String sometext = "", uint8_t pscale = 100)
+  BusConfig(uint8_t busType, uint8_t* ppins, uint16_t pstart = 0, uint16_t len = DEFAULT_LED_COUNT
+    , uint8_t pcolorOrder = COL_ORDER_GRB
+    , bool rev = false
+    , uint8_t skip = 0
+    , byte aw = RGBW_MODE_MANUAL_ONLY
+    , uint16_t clock_kHz = 0U
+    , uint16_t maPerLed = LED_MILLIAMPS_DEFAULT
+    , uint16_t maMax = ABL_MILLIAMPS_DEFAULT
+    , String sometext = ""
+    , uint8_t pscale = 100)
   : count(std::max(len,(uint16_t)1))
   , start(pstart)
   , colorOrder(pcolorOrder)
@@ -608,7 +628,9 @@ namespace BusManager {
 
   void  show();
   bool canAllShow();
+  void waitForIdle();
 
+  inline void    clear()                    { for (auto &bus : busses) for (size_t i = 0; i < bus->getLength(); i++) bus->setPixelColor(i, 0); }
   inline void    setStatusPixel(uint32_t c) { for (auto &bus : busses) bus->setStatusPixel(c);}
   inline void    setBrightness(uint8_t b)   { for (auto &bus : busses) bus->setBrightness(b); }
   inline void    setPixelColor(unsigned pix, uint32_t c) { for (auto &bus : busses) bus->setPixelColor(pix - bus->getStart(), c); } // rely on unsigned underflow
@@ -625,7 +647,7 @@ namespace BusManager {
     for (const auto &bus : busses) if (!(bus->isVirtual() && onlyPhysical)) len += bus->getLength();
     return len;
   }
-  String         getLEDTypesJSONString();
+  void           printLEDTypesArray(Print &dest);
   ColorOrderMap& getColorOrderMap();
 };
 #endif

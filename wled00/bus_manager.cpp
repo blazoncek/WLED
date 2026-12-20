@@ -4,6 +4,7 @@
 
 #include <Arduino.h>
 #include <IPAddress.h>
+#include <WiFiUdp.h>
 #include "src/dependencies/network/Network.h" // for isConnected() (& WiFi)
 #ifdef ARDUINO_ARCH_ESP32
 #include <ESPmDNS.h>
@@ -25,46 +26,24 @@
 #include "colors.h"
 #include "network.h"
 
-extern char hostName[];
 extern bool cctICused;
 extern uint32_t (*gamma32Func)(uint32_t);
+extern bool arlsDisableGammaCorrection;
 
 //udp.cpp
 uint8_t realtimeBroadcast(uint8_t type, IPAddress client, uint16_t length, const byte *buffer, uint8_t bri=255, bool isRGBW=false);
 
 //util.cpp (contraproductive!!)
 // PSRAM allocation wrappers
-#if defined(BOARD_HAS_PSRAM) && defined(ARDUINO_ARCH_ESP32) && !defined(ARDUINO_ARCH_ESP32C3)
+#ifndef ESP8266
 extern "C" {
-  void *p_malloc(size_t);           // prefer PSRAM over DRAM
-  void *p_calloc(size_t, size_t);   // prefer PSRAM over DRAM
-  void *p_realloc(void *, size_t);  // prefer PSRAM over DRAM
-  inline void p_free(void *ptr) { heap_caps_free(ptr); }
-  void *d_malloc(size_t);           // prefer DRAM over PSRAM
-  void *d_calloc(size_t, size_t);   // prefer DRAM over PSRAM
-  void *d_realloc(void *, size_t);  // prefer DRAM over PSRAM
+  void *d_calloc(size_t, size_t);
   inline void d_free(void *ptr) { heap_caps_free(ptr); }
 }
 #else
-#define p_malloc d_malloc
-#define p_calloc d_calloc
-#define p_realloc d_realloc
-#define p_free d_free
-#define d_malloc malloc
 #define d_calloc calloc
-//#define d_realloc realloc
 #define d_free free
-extern "C" {
-  void *d_realloc(void *, size_t); // implement free + malloc to be consistent with ESP32
-}
 #endif
-#define BFRALLOC_NOBYTEACCESS    (1 << 0) // ESP32 has 32bit accessible DRAM (usually ~50kB free) that must not be byte-accessed
-#define BFRALLOC_PREFER_DRAM     (1 << 1) // prefer DRAM over PSRAM
-#define BFRALLOC_ENFORCE_DRAM    (1 << 2) // use DRAM only, no PSRAM
-#define BFRALLOC_PREFER_PSRAM    (1 << 3) // prefer PSRAM over DRAM
-#define BFRALLOC_ENFORCE_PSRAM   (1 << 4) // use PSRAM if available, otherwise fall back to DRAM
-#define BFRALLOC_CLEAR           (1 << 5) // clear allocated buffer after allocation
-void *allocate_buffer(size_t size, uint32_t type); // buffer allocator with MIN_HEAP_SIZE enforcement
 
 //color mangling macros
 #define RGBW32(r,g,b,w) (uint32_t((byte(w) << 24) | (byte(r) << 16) | (byte(g) << 8) | (byte(b))))
@@ -157,15 +136,17 @@ uint32_t Bus::autoWhiteCalc(uint32_t c, uint8_t &ww, uint8_t &cw) const {
 BusDigital::BusDigital(const BusConfig &bc, uint8_t nr)
 : Bus(bc.type, bc.start, bc.autoWhite, bc.count, bc.reversed, (bc.refreshReq || bc.type == TYPE_TM1814))
 , _busPowerSum(0)
-, _frequencykHz(0)
 , _milliAmpsMax(bc.milliAmpsMax)
-, _milliAmpsLimit(0)
-, _skip(bc.skipAmount) //sacrificial pixels
-, _colorOrder(bc.colorOrder)
+, _currentStepMax(bc.type == TYPE_TM1814 ? (min(1520, max(280, bc.milliAmpsPerLed*10))/4 - 65) / 5 : 31)  // TODO make this user-defined
 , _milliAmpsPerLed(bc.milliAmpsPerLed)
+, _skip(bc.skipAmount) //sacrificial pixels
+, _frequencykHz(0)
+, _milliAmpsLimit(0)
+, _currentStep(_currentStepMax)
+, _colorOrder(bc.colorOrder)
+, _pixelScaling(255)
 {
   DEBUGBUS_PRINTLN(F("Bus: Creating digital bus."));
-  if (!isDigital(bc.type) || !bc.count) { DEBUGBUS_PRINTLN(F("Not digial or empty bus!")); return; }
   if (!PinManager::allocatePin(bc.pins[0], true, PinOwner::BusDigital)) { DEBUGBUS_PRINTLN(F("Pin 0 allocated!")); return; }
   _pins[0] = bc.pins[0];
   if (is2Pin(bc.type)) {
@@ -177,7 +158,6 @@ BusDigital::BusDigital(const BusConfig &bc, uint8_t nr)
     _pins[1] = bc.pins[1];
     _frequencykHz = bc.frequency ? bc.frequency : 2000U; // 2MHz clock if undefined
   }
-  _consistent = nr < WLED_MAX_RMT_CHANNELS || _skip > 0;  // TODO: no longer needed once neopixelbus#905 (or similar) is merged or use https://github.com/blazoncek/NeoPixelBus.git#clearto-buffers
   _iType = PolyBus::getI(bc.type, _pins, nr);
   if (_iType == I_NONE) { DEBUGBUS_PRINTLN(F("Incorrect iType!")); return; }
   _scale = bc.scale;
@@ -188,10 +168,10 @@ BusDigital::BusDigital(const BusConfig &bc, uint8_t nr)
   if (bc.type == TYPE_WS2812_1CH_X3) lenToCreate = NUM_ICS_WS2812_1CH_3X(bc.count); // only needs a third of "RGB" LEDs for NeoPixelBus
   _busPtr = PolyBus::create(_iType, _pins, lenToCreate + _skip, nr);
   _valid = (_busPtr != nullptr) && bc.count > 0;
-  // fix for wled#4759
-  if (_valid) for (unsigned i = 0; i < _skip; i++) {
-    PolyBus::setPixelColor(_busPtr, _iType, i, 0, COL_ORDER_GRB); // set sacrificial pixels to black (CO does not matter here)
-  }
+  // fix for wled#4759 (no longer needed since neopixelbus#910)
+  //if (_valid) for (unsigned i = 0; i < _skip; i++) {
+  //  PolyBus::setPixelColor(_busPtr, _iType, i, 0, COL_ORDER_GRB); // set sacrificial pixels to black (CO does not matter here)
+  //}
   DEBUGBUS_PRINTF_P(PSTR("Bus: %successfully inited #%u (len:%u, type:%u (RGB:%d, W:%d, CCT:%d), pins:%u,%u [itype:%u] mA=%d/%d)\n"),
     _valid?"S":"Uns",
     (int)nr,
@@ -202,6 +182,17 @@ BusDigital::BusDigital(const BusConfig &bc, uint8_t nr)
     (unsigned)_iType,
     (int)_milliAmpsPerLed, (int)_milliAmpsMax
   );
+}
+
+void BusDigital::begin() {
+  if (!_valid) return;
+  if (PolyBus::begin(_busPtr, _iType, _pins)) {
+    PolyBus::setCurrent(_busPtr, _iType, _currentStep); // some chips need max current settings (TM1814/TM1914/SM16825)
+    PolyBus::setClock(_busPtr, _iType, _frequencykHz); // some chips allow changing transmit clock
+  } else {
+    DEBUGBUS_PRINTF_P(PSTR("Bus: Failed to start bus type %d, length %d @ %d.\n"), _type, _len, _start);
+    _valid = false;
+  }
 }
 
 //DISCLAIMER
@@ -217,7 +208,7 @@ void BusDigital::estimateCurrentAndLimitBri() {
 
   byte actualMilliampsPerLed = getLEDCurrent() == 255 ? 12 : getLEDCurrent(); // from testing an actual WS2815 strip
 
-  // WARNING: _busPowerSum is accumulated/summed in setPixelColor() calls
+  // WARNING: _busPowerSum is accumulated/summed in setPixelColor() calls to reduce lossy retrieval
 
   if (hasWhite()) {     // RGBW led total output with white LEDs enabled is still 50mA, so each channel uses less
     _busPowerSum *= 3;
@@ -249,7 +240,7 @@ void BusDigital::show() {
   if (!_valid) return;
   // per-port ABL (will not work well with CCT LEDs)
   estimateCurrentAndLimitBri();  // will also fill _milliAmpsTotal
-  PolyBus::show(_busPtr, _iType, _consistent); // faster if buffer consistency is not important (no skipped LEDs)
+  PolyBus::show(_busPtr, _iType); // faster if buffer consistency is not important (no skipped LEDs)
   clearPixelsCurrent(); // reset for next show
 }
 
@@ -269,30 +260,36 @@ void BusDigital::setStatusPixel(uint32_t c) {
 
 void BusDigital::setPixelColor(unsigned pix, uint32_t c) {
   if (!_valid || pix >= _len) return;
-  unsigned sBri = scaleBri(_bri, _scale);
   if (Bus::_cct >= 1900) c = colorBalanceFromKelvin(Bus::_cct, c); //color correction from CCT
 
+  uint32_t cOrg = c = gamma32Func(c); // color gamma adjustments (prior to brightness scaling)
+
   uint8_t cctWW = 0, cctCW = 0;
-  if (hasWhite()) c = autoWhiteCalc(c, cctWW, cctCW);
   uint16_t wwcw = 0;
-  if (hasCCT()) {
-    if (_type == TYPE_WS2812_WWA) {
-      // for WS2812 WWA we need to set WW and CW into R and G channels as these are not treated as RGBW LEDs (will need to account in ABL)
-      c = RGBW32(cctWW, cctCW, 0, 0); // ww, cw, 0, 0; will be scaled using color_fade() and W is lost after sending to NPB
-    } else {
-      // apply brightness to CCT
-      wwcw  = (((unsigned)cctCW + 1) * sBri) & 0xFF00;
-      wwcw |= (((unsigned)cctWW + 1) * sBri) >> 8;
-      wwcw = gamma32Func((uint32_t)wwcw); // upper two bytes ignored
+  if (hasWhite()) {
+    c = autoWhiteCalc(c, cctWW, cctCW);
+    if (hasCCT()) {
+      if (_type == TYPE_WS2812_WWA) {
+        // for WS2812 WWA we need to set WW and CW into R and G channels as these are not treated as RGBW LEDs (will need to account in ABL)
+        c = RGBW32(cctWW, cctCW, 0, 0); // ww, cw, 0, 0; will be scaled using color_fade() and W is lost after sending to NPB
+      } else {
+        // apply brightness to CCT
+        wwcw  = (((unsigned)cctCW + 1) * _pixelScaling) & 0xFF00;
+        wwcw |= (((unsigned)cctWW + 1) * _pixelScaling) >> 8;
+      }
     }
   }
-  c = gamma32Func(color_fade(c, sBri, true));
+  c = color_fade(c, _pixelScaling, true);  // apply brightness
+  // for APA102/SK9822/HD108 we can adjust brightness using hardware (stored in W channel)
+  if (hasCurrentLimiter() && !hasWhite()) c = (c & 0x00FFFFFF) | _currentStep << 24;  // move current limiter into white channel (APA102/HD108)
 
-  // pre-calcualte power usage for per-output ABL (a single bus should never have over 2000 LEDs so uint32_t is enough for _busPowerSum)
-  // WARNING: assumes pixel is not modified agin until show() is called
+  // pre-calcualte power usage for per-output ABL
+  // WARNING: assumes pixel is not modified agin until show() is called (which is true with segment blending approach, strip pixel buffer is transfered to bus in a single pass in show())
   if (_milliAmpsLimit > 0) {
-    uint8_t r = R(c), g = G(c), b = B(c), w = W(c);
-    int sum = getLEDCurrent() == 255 ? (max(max(r,g),b)) * 3 : (r + g + b + w);
+    // we cannot use c as it may have "wrong" scaling (reduced by use of IC current limiter)
+    cOrg = color_fade(cOrg, scaleBri(_bri, _scale), true); // use original brightness scaling (not current limiter adjusted)
+    uint8_t r = R(cOrg), g = G(cOrg), b = B(cOrg), w = W(cOrg);
+    int sum = getLEDCurrent() == 255 ? (max(max(r,g),b)) * 3 : (r + g + b + w); // WS2815 (255) has a wacky current consumption
     addPixelCurrent(sum);
   }
 
@@ -304,12 +301,34 @@ void BusDigital::setPixelColor(unsigned pix, uint32_t c) {
     pix = IC_INDEX_WS2812_1CH_3X(pix);
     const uint32_t cOld = PolyBus::getPixelColor(_busPtr, _iType, pix, co); // no need for restoreColorLossy, we just need to modify single channel
     switch (pOld % 3) { // change only the single channel (TODO: this can cause loss because of get/set)
-      case 0: c = RGBW32(R(cOld), W(c)   , B(cOld), 0); break;
-      case 1: c = RGBW32(W(c)   , G(cOld), B(cOld), 0); break;
-      case 2: c = RGBW32(R(cOld), G(cOld), W(c)   , 0); break;
+      case 0: c = RGBW32(R(cOld), W(c   ), B(cOld), 0); break;
+      case 1: c = RGBW32(W(c   ), G(cOld), B(cOld), 0); break;
+      case 2: c = RGBW32(R(cOld), G(cOld), W(c   ), 0); break;
     }
   }
   PolyBus::setPixelColor(_busPtr, _iType, pix, c, co, (cctCW<<8) | cctWW);
+}
+
+// calculate current limiter step from brightness and number of steps available
+void BusDigital::setBrightness(uint8_t brightness) {
+  Bus::setBrightness(brightness); // sets _bri
+
+  _pixelScaling = scaleBri(_bri, _scale); // final brightness
+
+  // some chips have HW current limiter (usually in 16, 32 or 64 steps expressed in mA)
+  // so calculate current limiter step to increase low brightness resolution by utilizing
+  // this limiter (NPB may expect this information in W channel for some RGB chips,
+  // i.e. APA102/HD108; see setPixelColor() above)
+  if (hasCurrentLimiter()) {
+    auto oldCurrentStep = _currentStep;
+    _currentStep = _currentStepMax;  // maximum brightness
+    if (_pixelScaling > 0 && _pixelScaling < 255) {
+      uint32_t b = (uint32_t)_pixelScaling * _currentStepMax;
+      _currentStep = constrain((b + 254) / 255, 1, _currentStepMax); // ceil()
+      _pixelScaling = (b << 8) / (255 * _currentStep); // Q0.8 (<256)
+    }
+    if (oldCurrentStep != _currentStep) PolyBus::setCurrent(_busPtr, _iType, _currentStep); // apply to strip
+  }
 }
 
 size_t BusDigital::getPins(uint8_t* pinArray) const {
@@ -357,11 +376,6 @@ std::vector<LEDType> BusDigital::getLEDTypes() {
   };
 }
 
-void BusDigital::begin() {
-  if (!_valid) return;
-  PolyBus::begin(_busPtr, _iType, _pins, _frequencykHz);
-}
-
 void BusDigital::cleanup() {
   DEBUGBUS_PRINTLN(F("Digital Cleanup."));
   PolyBus::cleanup(_busPtr, _iType);
@@ -402,7 +416,6 @@ void BusDigital::cleanup() {
 BusPwm::BusPwm(const BusConfig &bc)
 : Bus(bc.type, bc.start, bc.autoWhite, 1, bc.reversed, bc.refreshReq) // hijack Off refresh flag to indicate usage of dithering
 {
-  if (!isPWM(bc.type)) return;
   unsigned numPins = numPWMPins(bc.type);
   [[maybe_unused]] const bool dithering = _needsRefresh;
   _frequency = bc.frequency ? bc.frequency : WLED_PWM_FREQ;
@@ -589,8 +602,6 @@ BusOnOff::BusOnOff(const BusConfig &bc)
 : Bus(bc.type, bc.start, bc.autoWhite, 1, bc.reversed)
 , _data(0)
 {
-  if (!Bus::isOnOff(bc.type)) return;
-
   uint8_t currentPin = bc.pins[0];
   if (!PinManager::allocatePin(currentPin, true, PinOwner::BusOnOff)) {
     return;
@@ -653,7 +664,6 @@ BusNetwork::BusNetwork(const BusConfig &bc)
   _client = IPAddress(bc.pins[0],bc.pins[1],bc.pins[2],bc.pins[3]);
   #ifdef ARDUINO_ARCH_ESP32
   _hostname = bc.text;
-  resolveHostname(); // resolve hostname to IP address if needed
   #endif
   _data = (uint8_t*)d_calloc(_len, _UDPchannels);
   _valid = (_data != nullptr);
@@ -665,7 +675,8 @@ void BusNetwork::setPixelColor(unsigned pix, uint32_t c) {
   if (Bus::_cct >= 1900) c = colorBalanceFromKelvin(Bus::_cct, c); //color correction from CCT
   uint8_t ww, cw; // dummy, unused
   if (_hasWhite) c = autoWhiteCalc(c, ww, cw);
-  // we do not apply gamma on network buses
+  // we should apply gamma on network buses only if not disabled in Sync settings
+  if (!arlsDisableGammaCorrection) c = gamma32Func(c);
   unsigned offset = pix * _UDPchannels;
   _data[offset]   = R(c);
   _data[offset+1] = G(c);
@@ -675,6 +686,9 @@ void BusNetwork::setPixelColor(unsigned pix, uint32_t c) {
 
 void BusNetwork::show() {
   if (!_valid || !canShow()) return;
+  #ifdef ARDUINO_ARCH_ESP32
+  resolveHostname(); // resolve hostname to IP address if needed
+  #endif
   _broadcastLock = true;
   realtimeBroadcast(_UDPtype, _client, _len, _data, scaleBri(_bri, _scale), hasWhite());
   _broadcastLock = false;
@@ -686,12 +700,16 @@ size_t BusNetwork::getPins(uint8_t* pinArray) const {
 }
 
 #ifdef ARDUINO_ARCH_ESP32
-void BusNetwork::resolveHostname() {
+void BusNetwork::resolveHostname(bool force) {
   static unsigned long nextResolve = 0;
+  if (force) nextResolve = 0;
   if (millis() > nextResolve && _hostname.length() > 0) {
-    nextResolve = millis() + 600000; // resolve only every 10 minutes
-    IPAddress clnt = ::resolveHostname(_hostname, true);
-    if (clnt != IPAddress()) _client = clnt;
+    IPAddress clnt = ::resolveHostname(_hostname.c_str(), false); // may return 0.0.0.0 while waiting for response from DNS
+    if (clnt != (uint32_t)0) {
+      nextResolve = millis() + 14400000L; // resolve only every 4 hours
+      _client = clnt;
+      DEBUGBUS_PRINTF_P(PSTR("Bus: Host %s resolved to %s\n"), _hostname.c_str(), _client.toString().c_str());
+    }
   }
 }
 #endif
@@ -731,51 +749,34 @@ void BusNetwork::cleanup() {
   #ifndef NO_CIE1931
     #define NO_CIE1931 1
   #endif
-  #include <ESP32-HUB75-MatrixPanel-I2S-DMA.h>
-  #include <ESP32-VirtualMatrixPanel-I2S-DMA.h>
+  #if defined(CONFIG_IDF_TARGET_ESP32) || defined(CONFIG_IDF_TARGET_ESP32S2)    // classic esp32, or esp32-s2: reduce bitdepth for large panels
+    #define REDUCE_BITS 2
+  #else
+    #define REDUCE_BITS 1
+  #endif
 
-  static inline size_t getFreeHeapSize() { return heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT); } // returns free heap (ESP.getFreeHeap() can include other memory types)
-  static inline size_t getContiguousFreeHeap() { return heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT); } // returns largest contiguous free block
+#include <ESP32-HUB75-MatrixPanel-I2S-DMA.h>
+#include <ESP32-VirtualMatrixPanel-I2S-DMA.h>
+
+static inline size_t getFreeHeapSize() { return heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT); } // returns free heap (ESP.getFreeHeap() can include other memory types)
+static inline size_t getContinuousFreeHeap() { return heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT); } // returns largest continuous free block
   
-/*
-// functions to get/set bits in an array - based on functions created by @Brandon502 for GOL
-// used for tracking dirty LEDs in HUB75 matrix
-static bool getBitFromArray(const uint8_t* byteArray, size_t position) { // get bit value
-  size_t byteIndex = position >> 3; // position / 8
-  size_t bitIndex  = position & 7;  // position % 8
-  uint8_t byteValue = byteArray[byteIndex];
-  return (byteValue >> bitIndex) & 1;
-}
-
-static void setBitInArray(uint8_t* byteArray, size_t position, bool value) {  // set bit - with error handling for nullptr
-    size_t byteIndex = position >> 3; // position / 8
-    size_t bitIndex  = position & 7;  // position % 8
-    if (value) byteArray[byteIndex] |=  (uint8_t)(1U << bitIndex);
-    else       byteArray[byteIndex] &= ~(uint8_t)(1U << bitIndex);
-}
-
-static inline size_t getBitArrayBytes(size_t num_bits) { // number of bytes needed for an array with num_bits bits
-  return (num_bits + 7) >> 3; // (num_bits + 7) / 8
-}
-
-static inline void setBitArray(uint8_t* byteArray, size_t numBits, bool value) {  // set all bits to same value
-  size_t len = getBitArrayBytes(numBits);
-  memset(byteArray, value * 0xFF, len);
-}
-*/
-
 constexpr size_t HUB75_PIN_COUNT = sizeof(HUB75_I2S_CFG::gpio) / sizeof(int8_t);
 #if defined(CONFIG_IDF_TARGET_ESP32S3)
 static uint8_t __portal[HUB75_PIN_COUNT]    PROGMEM = { 42, 41, 40, 38, 39, 37, 45, 36, 48, 35, 21, 47, 14,  2};
 static uint8_t __moonhub[HUB75_PIN_COUNT]   PROGMEM = {  1,  5,  6,  7, 13,  9, 16, 48, 47, 21, 38,  8,  4, 18};
 static uint8_t __s3generic[HUB75_PIN_COUNT] PROGMEM = {  1,  2, 42, 41, 40, 39, 45, 48, 47, 21, 38,  8,  3, 18};
 static uint8_t __hd_wf2[HUB75_PIN_COUNT]    PROGMEM = {  2,  6, 10,  3,  7, 11, 39, 38, 37, 36, 21, 33, 35, 34};
-static uint8_t __seengreat[HUB75_PIN_COUNT] PROGMEM = { 18,  8, 17, 16,  1, 15,  7, 48,  6, 47,  2, 21,  4,  5};
+static uint8_t __seengreat[HUB75_PIN_COUNT] PROGMEM = { 37,  6, 36, 35,  5,  0, 45,  1, 48,  2,  4, 38, 21, 47};
+static uint8_t __seengrea2[HUB75_PIN_COUNT] PROGMEM = { 18,  8, 17, 16,  1, 15,  7, 48,  6, 47,  2, 21,  4,  5};
+static uint8_t __waveshare[HUB75_PIN_COUNT] PROGMEM = {  4,  5,  6,  7, 15, 16, 18,  8,  3, 42,  9, 40,  2, 41};
 #elif defined(CONFIG_IDF_TARGET_ESP32S2)
 static uint8_t __s2drive[HUB75_PIN_COUNT]   PROGMEM = {  2,  6,  3,  4,  8,  5, 39, 38, 37, 36, 12, 33, 35, 34};
 #elif defined(CONFIG_IDF_TARGET_ESP32)
 static uint8_t __trinity[HUB75_PIN_COUNT]   PROGMEM = { 25, 26, 27, 14, 12, 13, 23, 19,  5, 17, 18,  4, 15, 16};
 static uint8_t __forum[HUB75_PIN_COUNT]     PROGMEM = {  2, 15,  4, 16, 27, 17,  5, 18, 19, 21, 12, 26, 25, 22};
+static uint8_t __seengreat[HUB75_PIN_COUNT] PROGMEM = { 18, 25,  5, 17, 33, 16,  4,  3,  0, 21, 32, 19, 15,  2};
+static uint8_t __seengrea2[HUB75_PIN_COUNT] PROGMEM = { 18, 17, 19, 21, 23, 27, 26, 16, 25,  4, 22,  2, 32, 33};
 #endif
 
 // known controller board pinouts
@@ -798,6 +799,12 @@ static const uint8_t * const getHub75Pins(uint8_t type, uint8_t *dest = nullptr)
     case TYPE_HUB75SEENGREAT:
       b = __seengreat;
       break;
+    case TYPE_HUB75SEENGREA2:
+      b = __seengrea2;
+      break;
+    case TYPE_HUB75WAVESHARE:
+      b = __waveshare;
+      break;
 #elif defined(CONFIG_IDF_TARGET_ESP32S2)
     case TYPE_HUB75MATRIX_S2DRIVE:
       b = __s2drive;
@@ -808,6 +815,12 @@ static const uint8_t * const getHub75Pins(uint8_t type, uint8_t *dest = nullptr)
       break;
     case TYPE_HUB75MATRIX_TRINITY:
       b = __trinity;
+      break;
+    case TYPE_HUB75SEENGREAT:
+      b = __seengreat;
+      break;
+    case TYPE_HUB75SEENGREA2:
+      b = __seengrea2;
       break;
 #endif
     case TYPE_HUB75MATRIX_CUSTOM:
@@ -821,9 +834,12 @@ static const uint8_t * const getHub75Pins(uint8_t type, uint8_t *dest = nullptr)
 BusHub75Matrix::BusHub75Matrix(const BusConfig &bc)
 : Bus(bc.type, bc.start, bc.autoWhite, bc.count, false, bc.refreshReq)
 , _matrixWidth(0)
-//, _ledsDirty(nullptr)
 , display(nullptr)
 , virtualDisp(nullptr)
+, _chainType((uint8_t)CHAIN_NONE) // default for quarter-scan panels that do not use chaining
+, _colorOrder(bc.colorOrder)
+, _rows(1)
+, _cols(1)
 {
   #ifdef WLED_DEBUG_BUS
   size_t lastHeap = getFreeHeapSize();
@@ -833,74 +849,97 @@ BusHub75Matrix::BusHub75Matrix(const BusConfig &bc)
   _hasWhite = false;
   _hasCCT = false;
 
-  // clamp panel width and height to multiples of 32
+  // bc.pins[] have the following meaning:
+  // bc.pins[0] = panel type (panel W x panel H)>>8
+  // bc.pins[1] = panel chain length (encoded for n*X x n*Y set-ups; 1-16 with 7 being invalid value; see below)
+  // bc.pins[2] = shift driver
+  // bc.pins[3] = chain orientation: NONE, TLD, TRD, etc
+  // bc.pins[4] = unused
+  // isOffRefreshRequired() is a (dirty) hack that enables quarter-scan panels
+
   uint8_t dim[2];
-  dim[0] = bc.pins[0] & 0xE0;
-  dim[1] = bc.pins[1] & 0xE0;
-  for (int j=0; j<2; j++) {
-    if (dim[j] <  32) dim[j] =  32;
-    if (dim[j] > 128) dim[j] = 128;
-    // this may not be needed if sizes allowed include [96]
-    if (dim[j] & 0x40) dim[j] &= 0x40;
+  if (bc.pins[1] > 16) {
+    // legacy config support TODO: remove on release
+    dim[0] = bc.pins[0] & 0xE0;
+    dim[1] = bc.pins[1] & 0xE0;
+    for (int j=0; j<2; j++) {
+      if (dim[j] <  32) dim[j] =  32;
+      if (dim[j] > 128) dim[j] = 128;
+    }
+  } else switch (bc.pins[0]) {
+    //case  1: dim[0] =  16; dim[1] =  16; break; // (16x16)>>8 (unused)
+    case  2: dim[0] =  32; dim[1] =  16; break; // (32x16)>>8
+    default: // fallthrough
+    case  4: dim[0] =  32; dim[1] =  32; break;
+    case  8: dim[0] =  64; dim[1] =  32; break;
+    case 12: dim[0] =  80; dim[1] =  40; break;
+    case 16: dim[0] =  64; dim[1] =  64; break;
+    case 18: dim[0] =  96; dim[1] =  48; break;
+    case 32: dim[0] = 128; dim[1] =  64; break;
+    case 50: dim[0] = 160; dim[1] =  80; break;
+    case 64: dim[0] = 128; dim[1] = 128; break;
   }
 
   HUB75_I2S_CFG mxconfig; // default config
   mxconfig.double_buff = false;   // (default) do no double buffering to save RAM
   //mxconfig.double_buff = true;  // need to call flipDMABuffer() in each show()
-  mxconfig.driver = (HUB75_I2S_CFG::shift_driver)bc.pins[3];
+  mxconfig.driver = (HUB75_I2S_CFG::shift_driver)bc.pins[bc.pins[1] > 16 ? 3 : 2]; // legacy config support TODO: remove on release
   // mxconfig.latch_blanking = 3;
-  mxconfig.i2sspeed = (HUB75_I2S_CFG::clk_speed)(bc.frequency * 1000); // correctly set in set.cpp (8000, 16000, 20000)
+  mxconfig.i2sspeed = (HUB75_I2S_CFG::clk_speed)(max((uint16_t)8000,bc.frequency) * 1000); // correctly set in set.cpp (8000, 16000, 20000)
   // mxconfig.min_refresh_rate = 90;
   // mxconfig.min_refresh_rate = 120;
   mxconfig.clkphase = bc.reversed;
 
-  uint8_t chainLength = constrain(bc.pins[2], 1, 16); // number of chained panels
+  uint8_t chainLength = constrain(bc.pins[bc.pins[1] > 16 ? 2 : 1], 1, 16); // number of chained panels
   // pre-calcualte rows and columns based on chain length
-  uint8_t _rows, _cols;
-  // possible combinations: (simple, horizontal) 1x1, 2x1, 3x1, 4x1, (complex & vertical) 2x2=5, 3x2, 4x2, 3x3, 4x3, 1x2=13, 1x3=14, 1x4=15, 4x4
-  if      (chainLength <   5) { _rows = 1; _cols = chainLength; }       // 1 to 4 panels in a single row
+  // possible combinations: (simple, horizontal) 1, 2, 3, 4, (complex & vertical) 2x2=5, 3h x 2v, 4h x 2v, 3h x 3v, 4h x 3v, 2v=13, 3v=14, 4v=15, 4h x 4v
+  if      (chainLength <   5) {            _cols = chainLength;     }   // 1 to 4 panels in a single row
   else if (chainLength <   9) { _rows = 2; _cols = chainLength / 2; }   // 7 does not exist and 5 is rounded down for 2(x2)
-  else if (chainLength <  13) { _rows = 3; _cols = chainLength / 3; }   // 10 & 11 do not exist
-  else if (chainLength <  16) { _rows = chainLength - 11; _cols = 1; }  // hack for 1x2, 1x3, 1x4 vertical panels
-  else if (chainLength >= 16) { _rows = 4; _cols = 4; }
-  mxconfig.chain_length = _rows * _cols;  // allows chaining multiple panels
-
-  mxconfig.mx_width = dim[0];   // panel width in pixels
-  mxconfig.mx_height = dim[1];  // panel height in pixels
-  if (isOffRefreshRequired()) { // we reuse off refresh flag for quarter-scan panels
-    mxconfig.mx_width = dim[0] << 1;  // panel width in pixels for quarter-scan is double
-    mxconfig.mx_height = dim[1] >> 1; // panel height in pixels for quarter-scan is half
-  }
-
+  else if (chainLength == 10) { _rows = 3; _cols = 2;               }   // 10 (2hx3v)
+  else if (chainLength == 11) { _rows = 4; _cols = 2;               }   // 11 (2hx4v)
+  else if (chainLength <  13) { _rows = 3; _cols = chainLength / 3; }   // 9, 12
+  else if (chainLength <  16) { _rows = chainLength - 11;           }   // hack for 1x2, 1x3, 1x4 vertical panels
+  else if (chainLength >= 16) { _rows = 4; _cols = 4;               }
   // check for too many pixels & reduce panel count if necessary
   // ESP32: MAX_LEDS (8192) will consume 32k for strip LED buffer + 32k for (1) segment buffer = 64k RAM!!!
   // S3: MAX_LEDS (16384) will consume 64k for strip LED buffer + 64k for (1) segment buffer = 128k RAM!!!
   // S2: MAX_LEDS (2048) will consume 8k for strip LED buffer + 8k for (1) segment buffer = 16k RAM!!!
   // all will also need driver's internal buffers (12-bit, 8-bit, 4-bit or 3-bit depth)
-  while (mxconfig.mx_height * mxconfig.mx_width * mxconfig.chain_length > MAX_LEDS) {
-    mxconfig.chain_length--;
-    if (mxconfig.chain_length == 10 || mxconfig.chain_length == 11) mxconfig.chain_length = 9; // skip non-existing 10 & 11
-    if (mxconfig.chain_length == 7) mxconfig.chain_length--;
+  while (mxconfig.mx_height * mxconfig.mx_width * _rows * _cols > MAX_LEDS) {
+    if (_rows > 1) _rows--;       // reduce vertical panels
+    else           _cols--;       // reduce horizontal panels
   }
-  if (mxconfig.chain_length == 0) {
-    DEBUGBUS_PRINTLN("No panels to drive (too large panel?)");
-    return;
+  chainLength = _rows * _cols;    // allows chaining multiple panels
+  if (chainLength == 0) {
+    DEBUGBUS_PRINTLN("No panels to drive (too large panel?)\nFallback to one 32x32 panel.");
+    chainLength = 1;
+    dim[0] = dim[1] = 32;         // fallback to 32x32 (acceptable for all ESPs)
+  }
+  mxconfig.chain_length = chainLength;
+  mxconfig.mx_width = dim[0];     // panel width in pixels
+  mxconfig.mx_height = dim[1];    // panel height in pixels
+  if (isOffRefreshRequired()) {   // we reuse off refresh flag for quarter-scan panels
+    mxconfig.mx_width = dim[0] << 1;  // panel width in pixels for quarter-scan is double
+    mxconfig.mx_height = dim[1] >> 1; // panel height in pixels for quarter-scan is half
   }
 
-  if (mxconfig.getPixelColorDepthBits() != 8) mxconfig.setPixelColorDepthBits(8); // this is the default
-#if defined(CONFIG_IDF_TARGET_ESP32) || defined(CONFIG_IDF_TARGET_ESP32S2)// classic esp32, or esp32-s2: reduce bitdepth for large panels
-  if (mxconfig.mx_height >= 64) {
-    if      (mxconfig.chain_length * mxconfig.mx_width > 192) mxconfig.setPixelColorDepthBits(3);
-    else if (mxconfig.chain_length * mxconfig.mx_width > 64)  mxconfig.setPixelColorDepthBits(4);
-  }
-#endif
+  // DMA memory is approximately 3 times as large as pixel buffer (which is: 3 bytes for RGB * chain length * panel width *panel height)
+  int pixels = mxconfig.chain_length * mxconfig.mx_width * mxconfig.mx_height;
+  size_t bitDepth = 8;
+  #if defined(CONFIG_IDF_TARGET_ESP32S3)
+  if (pixels > 3*MAX_LEDS/4) bitDepth -= REDUCE_BITS;     // slightly reduce DMA memory (minimal visual impact)
+  #else
+  if (pixels > 3*MAX_LEDS/4) bitDepth -= 2*REDUCE_BITS;   // substantially reduce DMA memory (noticable visual impact)
+  else if (pixels > MAX_LEDS/2) bitDepth -= REDUCE_BITS;  // moderately reduce DMA memory (slight visual impact)
+  #endif
+  mxconfig.setPixelColorDepthBits(bitDepth);
 
   if (getHub75Pins(_type, (uint8_t*)&(mxconfig.gpio)) == nullptr) {
     DEBUGBUS_PRINTLN(F("Failed to get HUB75 matrix pin configuration. Aborting!"));
     return;
   }
 
-  switch (bc.colorOrder) {
+  switch (_colorOrder) {
     case COL_ORDER_BGR:
       std::swap(mxconfig.gpio.r1, mxconfig.gpio.b1);
       std::swap(mxconfig.gpio.r2, mxconfig.gpio.b2);
@@ -927,13 +966,17 @@ BusHub75Matrix::BusHub75Matrix(const BusConfig &bc)
       break;
     case COL_ORDER_RGB:
     default:
+      _colorOrder = COL_ORDER_RGB;
       break;
   }
 
-  DEBUGBUS_PRINTF_P(PSTR("MatrixPanel_I2S_DMA config - %ux%u length: %u\n"), mxconfig.mx_width, mxconfig.mx_height, mxconfig.chain_length);
-  DEBUGBUS_PRINTF_P(PSTR("R1_PIN=%u, G1_PIN=%u, B1_PIN=%u, R2_PIN=%u, G2_PIN=%u, B2_PIN=%u, A_PIN=%u, B_PIN=%u, C_PIN=%u, D_PIN=%u, E_PIN=%u, LAT_PIN=%u, OE_PIN=%u, CLK_PIN=%u\n"),
-                mxconfig.gpio.r1, mxconfig.gpio.g1, mxconfig.gpio.b1, mxconfig.gpio.r2, mxconfig.gpio.g2, mxconfig.gpio.b2,
-                mxconfig.gpio.a, mxconfig.gpio.b, mxconfig.gpio.c, mxconfig.gpio.d, mxconfig.gpio.e, mxconfig.gpio.lat, mxconfig.gpio.oe, mxconfig.gpio.clk);
+  DEBUGBUS_PRINTF_P(PSTR("MatrixPanel_I2S_DMA config - %ux%u length: %u (%dx%d)\n"), mxconfig.mx_width, mxconfig.mx_height, mxconfig.chain_length, (int)_cols, (int)_rows);
+  DEBUGBUS_PRINTF_P(PSTR(" R1_PIN=%u, G1_PIN=%u, B1_PIN=%u,\n"
+    " R2_PIN=%u, G2_PIN=%u, B2_PIN=%u,\n"
+    " A_PIN=%u, B_PIN=%u, C_PIN=%u, D_PIN=%u, E_PIN=%u,\n"
+    " LAT_PIN=%u, OE_PIN=%u, CLK_PIN=%u\n"),
+    mxconfig.gpio.r1, mxconfig.gpio.g1, mxconfig.gpio.b1, mxconfig.gpio.r2, mxconfig.gpio.g2, mxconfig.gpio.b2,
+    mxconfig.gpio.a, mxconfig.gpio.b, mxconfig.gpio.c, mxconfig.gpio.d, mxconfig.gpio.e, mxconfig.gpio.lat, mxconfig.gpio.oe, mxconfig.gpio.clk);
   //PinManagerPinType pins[HUB75_PIN_COUNT];
   //for (size_t i = 0; i < HUB75_PIN_COUNT; i++) pins[i] = {((int8_t*)&mxconfig.gpio)[i], true};
   if (!PinManager::allocateMultiplePins((int8_t*)&(mxconfig.gpio), HUB75_PIN_COUNT, PinOwner::HUB75, true)) {
@@ -945,38 +988,34 @@ BusHub75Matrix::BusHub75Matrix(const BusConfig &bc)
   display = new(std::nothrow) MatrixPanel_I2S_DMA(mxconfig);
   if (display == nullptr) {
     DEBUGBUS_PRINTLN(F("*** MatrixPanel_I2S_DMA !KABOOM! driver object allocation failed ***"));
-    DEBUGBUS_PRINTF_P(PSTR("heap usage: %u\n"), lastHeap - getFreeHeapSize());
+    DEBUGBUS_PRINTF_P(PSTR("Hub75 heap usage: %u (%u) of %u\n"), lastHeap - getFreeHeapSize(), sizeof(MatrixPanel_I2S_DMA), lastHeap);
     cleanup(); // free allocated pins
     return;
   }
+  DEBUGBUS_PRINTLN(F("MatrixPanel_I2S_DMA created"));
 
   // for quad-scan panels or 2 or more rows we create a virtual panel that maps to the physical one
   if (_rows > 1 || isOffRefreshRequired()) {  // quarter-scan panels need virtual panel (hijack off-refresh)
-    PANEL_CHAIN_TYPE chainType = CHAIN_NONE;  // default for quarter-scan panels that do not use chaining
-    if (_rows > 1 || _cols > 1) chainType = CHAIN_BOTTOM_LEFT_UP; // CHAIN_TOP_RIGHT_DOWN might be more natural fit
-    virtualDisp = new(std::nothrow) VirtualMatrixPanel((*display), _rows, _cols, dim[0], dim[1], chainType);
+    if (_rows > 1 || _cols > 1) _chainType = bc.pins[bc.pins[1] > 16 ? 4 : 3]==255 || _rows == 1 ? (uint8_t)CHAIN_NONE : bc.pins[bc.pins[1] > 16 ? 4 : 3]; // legacy config support TODO: remove on release
+    DEBUGBUS_PRINTLN(F("Attempting to create virtual display."));
+    virtualDisp = new(std::nothrow) VirtualMatrixPanel((*display), _rows, _cols, dim[0], dim[1], (PANEL_CHAIN_TYPE)_chainType);
     if (virtualDisp) {
+      DEBUGBUS_PRINTF_P(PSTR("Virtual display created. Chain: %d\n"), (int)_chainType);
       virtualDisp->setRotation(0);
-      // adjust scan rate based on height
-      switch (bc.pins[1]) {
-        case 16:
-          virtualDisp->setPhysicalPanelScanRate(FOUR_SCAN_16PX_HIGH);
-          break;
-        default:
-          DEBUGBUS_PRINTLN(F("Unsupported height"));
-          // fallthrough and use 32px
-        case 32:
-          virtualDisp->setPhysicalPanelScanRate(FOUR_SCAN_32PX_HIGH);
-          break;
-        case 64:
-          virtualDisp->setPhysicalPanelScanRate(FOUR_SCAN_64PX_HIGH);
-          break;
+      // adjust scan rate based on height for quarter-scan panels
+      if (isOffRefreshRequired()) switch (dim[1]) {
+        case 48: // fallthrough; not sure if this works (untested)
+        case 16: virtualDisp->setPhysicalPanelScanRate(FOUR_SCAN_16PX_HIGH); break;
+        default: DEBUGBUS_PRINTLN(F("Hub75: Unsupported height")); // fallthrough and use 32px
+        case 32: virtualDisp->setPhysicalPanelScanRate(FOUR_SCAN_32PX_HIGH); break;
+        case 80: // fallthrough; not sure if this works (untested)
+        case 40: virtualDisp->setPhysicalPanelScanRate(FOUR_SCAN_40PX_HIGH); break;
+        case 64: virtualDisp->setPhysicalPanelScanRate(FOUR_SCAN_64PX_HIGH); break;
       }
     }
   }
 
-  DEBUGBUS_PRINTLN(F("MatrixPanel_I2S_DMA created"));
-  DEBUGBUS_PRINTF_P(PSTR("heap usage: %u\n"), lastHeap - getFreeHeapSize());
+  DEBUGBUS_PRINTF_P(PSTR("Hub75 heap usage: %u (%u) of %u\n"), lastHeap - getFreeHeapSize(), sizeof(MatrixPanel_I2S_DMA)+(virtualDisp?sizeof(VirtualMatrixPanel):0), lastHeap);
   DEBUGBUS_PRINTF_P(PSTR("Hub75 Length: %u\n"), _len);
 
   // let's adjust default brightness (using hardware)
@@ -986,42 +1025,28 @@ BusHub75Matrix::BusHub75Matrix(const BusConfig &bc)
   // Allocate memory and start DMA display
   if (!display->begin()) {
     DEBUGBUS_PRINTLN(F("*** MatrixPanel_I2S_DMA !KABOOM! I2S memory buffer allocation failed ***"));
-    DEBUGBUS_PRINTF_P(PSTR("heap usage: %u\n"), lastHeap - getFreeHeapSize());
+    DEBUGBUS_PRINTF_P(PSTR("Hub75 free heap: %u\n"), getFreeHeapSize());
     cleanup();  // free allocated pins and display object
     return;
   } else {
     DEBUGBUS_PRINTLN(F("MatrixPanel_I2S_DMA begin ok"));
-    DEBUGBUS_PRINTF_P(PSTR("heap usage: %u\n"), lastHeap - getFreeHeapSize());
+    DEBUGBUS_PRINTF_P(PSTR("Hub75 heap usage: %u\n"), lastHeap - getFreeHeapSize());
     delay(18);  // experiment - give the driver a moment (~ one full frame @ 60hz) to settle
-
-    //_ledsDirty = (byte*) allocate_buffer(getBitArrayBytes(_len), BFRALLOC_ENFORCE_DRAM | BFRALLOC_CLEAR); // create LEDs dirty bits
-    //if (_ledsDirty == nullptr) {
-    //  cleanup();
-    //  DEBUGBUS_PRINTLN(F("MatrixPanel_I2S_DMA not started - not enough memory for dirty bits!"));
-    //  DEBUGBUS_PRINTF_P(PSTR("heap usage: %u\n"), lastHeap - getFreeHeapSize());
-    //  return;  //  fail if we cannot get memory for the buffer
-    //}
-    //DEBUGBUS_PRINTLN(F("BusHub75Matrix LEDs dirty bit optimization enabled."));
-    //DEBUGBUS_PRINTF_P(PSTR("BusHub75Matrix LED buffers use %u bytes.\n"), getBitArrayBytes(_len));
 
     display->clearScreen();   // initially clear the screen buffer
     DEBUGBUS_PRINTLN(F("MatrixPanel_I2S_DMA clear ok"));
+    display->resumeDMAoutput();
 
     _matrixWidth = virtualDisp ? virtualDisp->width() : display->width();  // cache width - it will never change
-    DEBUGBUS_PRINTF_P(PSTR("MatrixPanel_I2S_DMA %sstarted, width=%u, %u pixels.\n"), _valid? "":"not ", _matrixWidth, _len);
     _valid = true;
+    DEBUGBUS_PRINTF_P(PSTR("MatrixPanel_I2S_DMA started, width=%u, %u pixels.\n"), _matrixWidth, _len);
   }
-
 }
 
 void BusHub75Matrix::setPixelColor(unsigned pix, uint32_t c) {
   if (!_valid || pix >= _len) return;
   if (_cct >= 1900) c = colorBalanceFromKelvin(_cct, c);  //color correction from CCT
   c = gamma32Func(c);
-
-  // dirty bit optimization might not be necessary as each pixel is only update once per frame (see WS2812FX::show())
-  //if (c && !getBitFromArray(_ledsDirty, pix)) return;     // ignore black if pixel is already black
-  //setBitInArray(_ledsDirty, pix, (bool)c);                // dirty = true means "color is not BLACK"
 
   uint8_t r = R(c);
   uint8_t g = G(c);
@@ -1057,25 +1082,21 @@ void BusHub75Matrix::cleanup() {
       virtualDisp = nullptr;
       DEBUGBUS_PRINTLN("HUB75 virtual display destroyed.");
     }
-    #ifndef CONFIG_IDF_TARGET_ESP32S3 // on ESP32-S3 deleting display does not work and leads to crash (DMA issues), request reboot from user instead
     delete display;
     display = nullptr;
     DEBUGBUS_PRINTLN("HUB75 display destroyed.");
-    #endif
   }
   deallocatePins();
-  //free(_ledsDirty); // no need to check for nullptr
-  //_ledsDirty = nullptr;
 }
 
 void BusHub75Matrix::deallocatePins() {
   uint8_t pins[HUB75_PIN_COUNT];
   getHub75Pins(_type, pins);
-  PinManager::deallocateMultiplePins(pins, HUB75_PIN_COUNT, PinOwner::HUB75);
+  PinManager::deallocateMultiplePins((int8_t*)pins, HUB75_PIN_COUNT, PinOwner::HUB75);
 }
 
 uint16_t BusHub75Matrix::getFrequency() const { 
-  return (uint16_t)(display ? (unsigned)display->getCfg().i2sspeed / 1000 : 0);
+  return (uint16_t)(display ? (unsigned)display->getCfg().i2sspeed / 1000 : 8000);
 }
 
 size_t BusHub75Matrix::getPins(uint8_t* pinArray) const {
@@ -1083,25 +1104,29 @@ size_t BusHub75Matrix::getPins(uint8_t* pinArray) const {
     const HUB75_I2S_CFG &mxconfig = display->getCfg();
     uint8_t chainLength = mxconfig.chain_length;
     // adjust for hack used in UI
-    if (virtualDisp != nullptr) {
-      // using complex display arrangement (vertical or multiple rows/columns)
-      if (mxconfig.chain_length <= 4) chainLength += 11;  // 1x2, 1x3, 1x4 arrangements
-      if (mxconfig.chain_length == 4 && virtualDisp->width() == virtualDisp->height()) chainLength = 5; // 2x2 arrangement
+    switch (_cols) {
+      case 1: if (_rows >  1) chainLength += 11; break; // vertical 2v, 3v, 4v chaining
+      case 2: switch (_rows) {
+                case 2: chainLength++;    break;  // accommodate 2x2 as 5
+                case 3: chainLength = 10; break;  // 2x3
+                case 4: chainLength = 11; break;  // 2x4
+              }
+              break;
     }
-    pinArray[0] = mxconfig.mx_width;  // 16-128
-    pinArray[1] = mxconfig.mx_height; // 16-64
-    pinArray[2] = chainLength;        // 1-16 (invalid values: 7, 10, 11)
-    pinArray[3] = (uint8_t)mxconfig.driver;
-    pinArray[4] = 255;                // reserved (might be used for brightness limitation)
+    pinArray[0] = (mxconfig.mx_width * mxconfig.mx_height) >> 8;
+    pinArray[1] = chainLength;        // 1-16 (invalid value: 7)
+    pinArray[2] = (uint8_t)mxconfig.driver;
+    pinArray[3] = _chainType;
+    //pinArray[4] = 255; // unused
     getHub75Pins(_type, &pinArray[5]);// ignoreable extension
   }
-  return 5 + HUB75_PIN_COUNT;
+  return 4 + HUB75_PIN_COUNT;
 }
 
 size_t BusHub75Matrix::getBusSize() const {
-  return sizeof(BusHub75Matrix) + sizeof(MatrixPanel_I2S_DMA)
+  return Bus::getBusSize() + sizeof(BusHub75Matrix) + sizeof(MatrixPanel_I2S_DMA)
     + (virtualDisp ? sizeof(VirtualMatrixPanel) : 0)
-    + (isOk() ? display->width() * display->height() * display->getCfg().getPixelColorDepthBits() / 8 : _len) * 3;
+    + (isOk() ? 3 * _len * display->getCfg().getPixelColorDepthBits() / 8 : _len) * 3; // count * bitsperchannel/8 * channels * bit-cadence
 }
 
 std::vector<LEDType> BusHub75Matrix::getLEDTypes() {
@@ -1111,12 +1136,16 @@ std::vector<LEDType> BusHub75Matrix::getLEDTypes() {
     {TYPE_HUB75MATRIX_MOONHUB, "H", PSTR("HUB75 (Moonhub T7 S3)")},
     {TYPE_HUB75MATRIX_S3,      "H", PSTR("HUB75 (S3 with PSRAM)")},
     {TYPE_HUB75HD_WF2,         "H", PSTR("HUB75 (Huidu HD-WF2)")},
-    {TYPE_HUB75SEENGREAT,      "H", PSTR("HUB75 (Seengreat v2)")},
+    {TYPE_HUB75SEENGREAT,      "H", PSTR("HUB75 (Seengreat v1)")},
+    {TYPE_HUB75SEENGREA2,      "H", PSTR("HUB75 (Seengreat v2)")},
+    {TYPE_HUB75WAVESHARE,      "H", PSTR("HUB75 (Waveshare S3)")},
 #elif defined(CONFIG_IDF_TARGET_ESP32S2)
     {TYPE_HUB75MATRIX_S2DRIVE, "H", PSTR("HUB75 (S2 Drive P4)")},
 #elif defined(CONFIG_IDF_TARGET_ESP32)
     {TYPE_HUB75MATRIX_TRINITY, "H", PSTR("HUB75 (Trinity/ElectroDragon)")},
     {TYPE_HUB75MATRIX_FORUM,   "H", PSTR("HUB75 (ESP32 Forum Pinout)")},
+    {TYPE_HUB75SEENGREAT,      "H", PSTR("HUB75 (Seengreat v1)")},
+    {TYPE_HUB75SEENGREA2,      "H", PSTR("HUB75 (Seengreat v2)")},
 #endif
     {TYPE_HUB75MATRIX_CUSTOM,  "H", PSTR("HUB75 (custom pins)")}
 };
@@ -1147,14 +1176,14 @@ size_t BusConfig::memUsage(unsigned nr) const {
 #if defined(WLED_ENABLE_HUB75MATRIX) && (defined(CONFIG_IDF_TARGET_ESP32) || defined(CONFIG_IDF_TARGET_ESP32S2) || defined(CONFIG_IDF_TARGET_ESP32S3))
   } else if (Bus::isHub75(type)) {
     return sizeof(BusHub75Matrix) + sizeof(MatrixPanel_I2S_DMA)
-      + (pins[2] > 1 && refreshReq ? sizeof(VirtualMatrixPanel) : 0)
+      + (pins[pins[1] > 16 ? 4 : 3] > 0 || refreshReq ? sizeof(VirtualMatrixPanel) : 0) // legacy support TODO: remove on release
       + (count * 
-    #if defined(CONFIG_IDF_TARGET_ESP32) || defined(CONFIG_IDF_TARGET_ESP32S2)  // classic esp32, or esp32-s2: reduced bitdepth for large panels
-      (count > 12288 ? 3 : (count > 4096 ? 4 : 8))
-    #else
-      8
-    #endif
-      / 8) * 3; // count * bitsperchannel/8 * channels
+        #if defined(CONFIG_IDF_TARGET_ESP32) || defined(CONFIG_IDF_TARGET_ESP32S2)  // classic esp32, or esp32-s2: reduced bitdepth for large panels
+        (count > MAX_LEDS/2 ? (count > ((3 * MAX_LEDS) / 4) ? 4 : 6) : 8)
+        #else
+        8
+        #endif
+        / 8) * 3 * 3; // count * bitsperchannel/8 * channels * bit-cadence
 #endif
   } else if (Bus::isDigital(type)) {
     // if any of digital buses uses I2S, there is additional common I2S DMA buffer
@@ -1194,6 +1223,10 @@ size_t BusManager::memUsage() {
 #endif
 
 int BusManager::add(const BusConfig &bc) {
+  if (!bc.count) {
+    DEBUGBUS_PRINTF_P(PSTR("ERROR: Empty bus t:%d!"), (int)bc.type);
+    return -1;
+  }
   DEBUGBUS_PRINTF_P(PSTR("Bus: Adding bus (p:%d v:%d)\n"), getNumBusses(), getNumVirtualBusses());
   #if defined(CONFIG_IDF_TARGET_ESP32) || defined(CONFIG_IDF_TARGET_ESP32S2)
   const unsigned maxDigital = WLED_MAX_RMT_CHANNELS + (PolyBus::isParallelI2S1Output() ? WLED_MAX_DIGITAL_CHANNELS - WLED_MAX_RMT_CHANNELS : 1);
@@ -1231,10 +1264,8 @@ int BusManager::add(const BusConfig &bc) {
   return busses.back()->isOk() ? busses.size() : -1;
 }
 
-// credit @willmmiles
-static String LEDTypesToJson(const std::vector<LEDType>& types) {
-  String json;
-  json.reserve(512); // prevent heap fragmentation by allocating needed space upfront
+// credit @willmmiles & @dedehai
+static void printLEDTypes(Print &dest, const std::vector<LEDType>& types) {
   for (const auto &type : types) {
     // capabilities follows similar pattern as JSON API
     int capabilities = Bus::hasRGB(type.id) | Bus::hasWhite(type.id)<<1 | Bus::hasCCT(type.id)<<2 | Bus::is16bit(type.id)<<4 | Bus::mustRefresh(type.id)<<5;
@@ -1249,26 +1280,25 @@ static String LEDTypesToJson(const std::vector<LEDType>& types) {
       }
       str[strlen(str)-1] = ']'; // replace last comma with bracket
     }
-    strcat_P(str, PSTR("},"));
-    json += str;
+    strcat(str, "},");
+    dest.print(str);
   }
-  return json;
 }
 
-// credit @willmmiles & @netmindz https://github.com/wled/WLED/pull/4056
-String BusManager::getLEDTypesJSONString() {
-  String json = "[";
-  json.reserve(1536); // prevent heap fragmentation by allocating needed space upfront
-  json += LEDTypesToJson(BusDigital::getLEDTypes());
-  json += LEDTypesToJson(BusOnOff::getLEDTypes());
-  json += LEDTypesToJson(BusPwm::getLEDTypes());
+
+// credit @willmmiles & @netmindz https://github.com/wled/WLED/pull/4056; addidional tuning @dedehai wled#5982
+void BusManager::printLEDTypesArray(Print &dest) {
+  // settings page will take care of (ignore) last empty array element
+  dest.print('[');
+  printLEDTypes(dest, BusDigital::getLEDTypes());
+  printLEDTypes(dest, BusOnOff::getLEDTypes());
+  printLEDTypes(dest, BusPwm::getLEDTypes());
   #if defined(WLED_ENABLE_HUB75MATRIX) && (defined(CONFIG_IDF_TARGET_ESP32) || defined(CONFIG_IDF_TARGET_ESP32S2) || defined(CONFIG_IDF_TARGET_ESP32S3))
-  json += LEDTypesToJson(BusHub75Matrix::getLEDTypes());
+  printLEDTypes(dest, BusHub75Matrix::getLEDTypes());
   #endif
-  json += LEDTypesToJson(BusNetwork::getLEDTypes());
-  //json += LEDTypesToJson(BusVirtual::getLEDTypes());
-  json.setCharAt(json.length()-1, ']'); // replace last comma with bracket
-  return json;
+  printLEDTypes(dest, BusNetwork::getLEDTypes());
+  //printLEDTypes(dest, BusVirtual::getLEDTypes());
+  dest.print(']');
 }
 
 void BusManager::useParallelOutput() {
@@ -1323,7 +1353,7 @@ void BusManager::esp32RMTInvertIdle() {
     else if (lvl == RMT_IDLE_LEVEL_LOW) lvl = RMT_IDLE_LEVEL_HIGH;
     else continue;
     rmt_set_idle_level(ch, idle_out, lvl);
-    u++
+    u++;
   }
 }
 #endif
@@ -1348,7 +1378,7 @@ void BusManager::on() {
     // virtual/network bus should check for IP change if hostname is specified
     // otherwise there are no endpoints to force DNS resolution
     BusNetwork &b = static_cast<BusNetwork&>(*bus);
-    b.resolveHostname();
+    b.resolveHostname(true); // start async DNS request (will be fulfilled in show())
   }
   #endif
   #ifdef ESP32_DATA_IDLE_HIGH
@@ -1392,6 +1422,15 @@ void BusManager::setSegmentCCT(int16_t cct, bool allowWBCorrection) {
 bool BusManager::canAllShow() {
   for (const auto &bus : busses) if (!bus->canShow()) return false;
   return true;
+}
+
+void BusManager::waitForIdle() {
+  #if defined(ARDUINO_ARCH_ESP32) && (SOC_CPU_CORES_NUM < 2)
+  // accessing file system during strip updates may cause flickering on unicore systems
+  // so we wait a bit (about 2 standard frames, i.e. 46ms)
+  unsigned long maxWait = millis() + 50;
+  while (!BusManager::canAllShow() && (millis() < maxWait)) delay(1);
+  #endif
 }
 
 // per bus ABL initialization (idea by @dedehai)

@@ -4,7 +4,7 @@
 	<meta content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" name="viewport">
 	<meta charset="utf-8">
 	<title>Sync Settings</title>
-	<script src="common.js" async type="text/javascript"></script>
+	<script src="common.js" type="text/javascript"></script>
 	<script>
 	function adj(){if (d.Sf.DI.value == 6454) {if (d.Sf.EU.value == 1) d.Sf.EU.value = 0;}
 					else if (d.Sf.DI.value == 5568) {if (d.Sf.DA.value == 0) d.Sf.DA.value = 1; if (d.Sf.EU.value == 0) d.Sf.EU.value = 1;} }
@@ -30,15 +30,24 @@
 		gId("GS").value=a;
 		gId("GR").value=b;
 	}
-	function SP(){var p = d.Sf.DI.value; gId("xp").style.display = (p > 0)?"none":"block"; if (p > 0) d.Sf.EP.value = p;}
-	function SetVal(){switch(parseInt(d.Sf.EP.value)){case 5568: d.Sf.DI.value = 5568; break; case 6454: d.Sf.DI.value = 6454; break; case 4048: d.Sf.DI.value = 4048; break; }; SP();FC();}
-	function S(){
+	function SP() {
+		var p = d.Sf.DI.value;
+		gId("xp").style.display = (p > 0) ? "none" : "block";
+		if (p > 0) d.Sf.EP.value = p;
+	}
+	function SetVal() {
+		switch(parseInt(d.Sf.EP.value)) {
+			case 5568: d.Sf.DI.value = 5568; break;
+			case 6454: d.Sf.DI.value = 6454; break;
+			case 4048: d.Sf.DI.value = 4048; break;
+		};
+		SP();
+		FC();
+	}
+	function S() {
 		getLoc();
 		loadJS(getURL('/settings/s.js?p=4'), false, undefined, ()=>{SetVal();});	// If we set async false, file is loaded and executed, then next statement is processed
 		if (loc) d.Sf.action = getURL('/settings/sync');
-	}
-	function getURL(path) {
-		return (loc ? locproto + "//" + locip : "") + path;
 	}
 	</script>
 	<style>@import url("style.css");</style>
@@ -50,9 +59,8 @@
 <button type="button" onclick="B()">Back</button><button type="submit">Save</button><hr>
 </div>
 <h2>Sync setup</h2>
-<h3>WLED Broadcast</h3>
-UDP Port: <input name="UP" type="number" min="1" max="65535" class="d5" required><br>
-2nd Port: <input name="U2" type="number" min="1" max="65535" class="d5" required><br>
+UDP Port: <input name="UP" type="number" min="1025" max="65535" class="d5" required><br>
+2nd Port: <input name="U2" type="number" min="1025" max="65535" class="d5" required><br>
 <div id="NoESPNOW" class="hide">
 <i class="warn">ESP-NOW support is disabled.<br></i>
 </div>
@@ -99,16 +107,16 @@ Use ESP-NOW sync: <input type="checkbox" name="EN"><br><i>(in AP mode or no WiFi
 </table>
 <h3>Receive</h3>
 <nowrap><input type="checkbox" name="RB">Brightness,</nowrap> <nowrap><input type="checkbox" name="RC">Color,</nowrap> <nowrap><input type="checkbox" name="RX">Effects,</nowrap> <nowrap>and <input type="checkbox" name="RP">Palette</nowrap><br>
-<input type="checkbox" name="SO"> Segment options, <input type="checkbox" name="SG"> bounds
+(apply to all selected segments <input type="checkbox" name="RA">)<br>
+Segment: <input type="checkbox" name="SO"> options, <input type="checkbox" name="SG"> bounds
 <h3>Send</h3>
-Enable Sync on start: <input type="checkbox" name="SS"><br>
+Enable Sync at start-up: <input type="checkbox" name="SS"><br>
 ... on direct change: <input type="checkbox" name="SD"><br>
 ... on button or IR: <input type="checkbox" name="SB"><br>
 ... on Alexa change: <input type="checkbox" name="SA"><br>
 ... on Philips Hue change: <input type="checkbox" name="SH"><br>
 ... on MQTT change: <input type="checkbox" name="SM"><br>
 UDP packet retransmissions: <input name="UR" type="number" min="0" max="30" class="d5" required><br><br>
-<i>Reboot required to apply changes. </i>
 <hr class="sml">
 <h3>Instance List</h3>
 Enable instance list: <input type="checkbox" name="NL"><br>
@@ -117,20 +125,25 @@ Make this instance discoverable: <input type="checkbox" name="NB">
 <h3>Realtime</h3>
 Receive UDP realtime: <input type="checkbox" name="RD"><br>
 Use main segment only: <input type="checkbox" name="MO"><br>
+Skip out-of-sequence packets: <input type="checkbox" name="ES"><br>
+Start address: <input name="DA" type="number" min="1" max="510" required><br>
+Timeout: <input name="ET" type="number" min="1" max="65000" required> ms<br>
+Force max brightness: <input type="checkbox" name="FB"><br>
+Disable realtime gamma correction: <input type="checkbox" name="RG"><br>
+Realtime LED offset: <input name="WO" type="number" min="-255" max="255" required><br>
 Respect LED Maps: <input type="checkbox" name="RLM"><br><br>
 <i>Network DMX input</i><br>
+<div id="NoE131" class="hide"><i class="warn">This device only supports DDP input.</i></div><div id="E131">
 Type:
 <select name=DI onchange="SP(); adj();">
 <option value=5568>E1.31 (sACN)</option>
 <option value=6454>Art-Net</option>
 <option value=0 selected>Custom port</option>
 </select><br>
-<div id=xp>Port: <input name="EP" type="number" min="1" max="65535" value="5568" class="d5" required><br></div>
+<div id=xp>Port: <input name="EP" type="number" min="1025" max="65535" value="5568" class="d5" required><br></div>
 Multicast: <input type="checkbox" name="EM"><br>
 Start universe: <input name="EU" type="number" min="0" max="63999" required><br>
-<i>Reboot required.</i> Check out <a href="https://github.com/LedFx/LedFx" target="_blank">LedFx</a>!<br>
-Skip out-of-sequence packets: <input type="checkbox" name="ES"><br>
-DMX start address: <input name="DA" type="number" min="1" max="510" required><br>
+Check out <a href="https://github.com/LedFx/LedFx" target="_blank">LedFx</a>!<br>
 DMX segment spacing: <input name="XX" type="number" min="0" max="150" required><br>
 E1.31 port priority: <input name="PY" type="number" min="0" max="200" required><br>
 DMX mode:
@@ -147,11 +160,8 @@ DMX mode:
 <option value=6>Multi RGBW</option>
 <option value=10>Preset</option>
 </select><br>
-<a href="#" onclick="H('/interfaces/e1.31-dmx')">E1.31 info</a><br>
-Timeout: <input name="ET" type="number" min="1" max="65000" required> ms<br>
-Force max brightness: <input type="checkbox" name="FB"><br>
-Disable realtime gamma correction: <input type="checkbox" name="RG"><br>
-Realtime LED offset: <input name="WO" type="number" min="-255" max="255" required>
+<a href="#" onclick="H('/interfaces/e1.31-dmx')">E1.31 info</a>
+</div>
 <hr class="sml">
 <h3>Alexa Voice Assistant</h3>
 <div id="NoAlexa" class="hide">

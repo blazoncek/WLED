@@ -24,6 +24,7 @@ __attribute__ ((always_inline)) inline int8_t   lerp8by8(uint8_t a, uint8_t b, u
 struct CRGB;
 struct CHSV;
 class CRGBPalette16;
+class CRGBPalette256;
 
 typedef uint32_t TProgmemRGBPalette16[16];
 typedef uint8_t TDynamicRGBGradientPalette_byte;  // Byte of an RGB gradient entry, stored in dynamic (heap) memory
@@ -63,7 +64,9 @@ void fill_gradient_RGB(CRGB* colors, uint32_t num, const CRGB& c1, const CRGB& c
 void fill_gradient_RGB(CRGB* colors, uint32_t num, const CRGB& c1, const CRGB& c2, const CRGB& c3);
 void fill_gradient_RGB(CRGB* colors, uint32_t num, const CRGB& c1, const CRGB& c2, const CRGB& c3, const CRGB& c4);
 [[gnu::hot]] CRGB ColorFromPalette(const CRGBPalette16 &pal, uint8_t index, uint8_t brightness = (uint8_t)255U, TBlendType blendType = LINEARBLEND);
-void nblendPaletteTowardPalette(CRGBPalette16& current, const CRGBPalette16& target, uint8_t maxChanges);
+[[gnu::hot]] CRGB ColorFromPalette(const CRGBPalette256 &pal, uint8_t index, uint8_t brightness = (uint8_t)255U, TBlendType blendType = NOBLEND);
+//void nblendPaletteTowardPalette(CRGBPalette16& current, const CRGBPalette16& target, uint8_t maxChanges = 24);
+void UpscalePalette(const struct CRGBPalette16& srcpal16, struct CRGBPalette256& destpal256);
 
 uint8_t ease8InOutCubic(uint8_t i);
 uint16_t ease16InOutCubic(uint16_t i);
@@ -80,6 +83,30 @@ uint8_t beat8(uint16_t beats_per_minute, uint32_t timebase = 0);
 uint16_t beatsin88_t(accum88 beats_per_minute_88, uint16_t lowest = 0, uint16_t highest = 65535, uint32_t timebase = 0, uint16_t phase_offset = 0);
 uint16_t beatsin16_t(accum88 beats_per_minute, uint16_t lowest = 0, uint16_t highest = 65535, uint32_t timebase = 0, uint16_t phase_offset = 0);
 uint8_t beatsin8_t(accum88 beats_per_minute, uint8_t lowest = 0, uint8_t highest = 255, uint32_t timebase = 0, uint8_t phase_offset = 0);
+
+// templated 1:1 copy of FastLED's nblendPaletteTowardPalette
+// very slow for large palettes (CRGBPalette256)
+template <class T>
+void nblendPaletteTowardPalette(T& current, const T& target, size_t maxChanges = sizeof(T)/2) {
+  size_t   changes = 0;
+  uint8_t* p1 = (uint8_t*)current.entries;
+  uint8_t* p2 = (uint8_t*)target.entries;
+
+  constexpr size_t totalChannels = sizeof(T);
+  for (size_t i = 0; i < totalChannels; ++i) {
+    // if the values are equal, no changes are needed
+    if (p1[i] == p2[i]) continue;
+    // if the current value is less than the target, increase it by one
+    if (p1[i] < p2[i]) ++p1[i];
+    // if the current value is greater than the target,
+    // increase it by one (or two if it's still greater).
+    else {
+      --p1[i];
+      if (p1[i] > p2[i]) --p1[i];
+    }
+    if (++changes >= maxChanges) break;
+  }
+}
 
 // Representation of an HSV pixel (hue, saturation, value (aka brightness)).
 struct CHSV {
@@ -787,6 +814,193 @@ public:
     }
     return *this;
   }
+};
+
+/// RGB color palette with 256 discrete values
+class CRGBPalette256 {
+  public:
+    CRGB entries[256];
+
+    CRGBPalette256() {};
+
+    CRGBPalette256(const CRGB& c00,const CRGB& c01,const CRGB& c02,const CRGB& c03,
+                  const CRGB& c04,const CRGB& c05,const CRGB& c06,const CRGB& c07,
+                  const CRGB& c08,const CRGB& c09,const CRGB& c10,const CRGB& c11,
+                  const CRGB& c12,const CRGB& c13,const CRGB& c14,const CRGB& c15)
+    {
+      CRGBPalette16 p16(c00,c01,c02,c03,c04,c05,c06,c07,c08,c09,c10,c11,c12,c13,c14,c15);
+      *this = p16;
+    };
+
+    CRGBPalette256(const CRGBPalette256& rhs)
+    {
+      memmove((void *) &(entries[0]), &(rhs.entries[0]), sizeof(entries));
+    }
+    CRGBPalette256(const CRGB rhs[256])
+    {
+      memmove((void *) &(entries[0]), &(rhs[0]), sizeof(entries));
+    }
+
+    CRGBPalette256& operator=(const CRGBPalette256& rhs)
+    {
+      memmove((void *) &(entries[0]), &(rhs.entries[0]), sizeof(entries));
+      return *this;
+    }
+    /// Create palette from array of CRGB colors
+    CRGBPalette256& operator=(const CRGB rhs[256])
+    {
+      memmove((void *) &(entries[0]), &(rhs[0]), sizeof(entries));
+      return *this;
+    }
+
+    /// Create palette from array of CHSV colors
+    CRGBPalette256(const CHSV rhs[256])
+    {
+      for(int i = 0; i < 256; ++i) {
+        entries[i] = rhs[i]; // implicit HSV-to-RGB conversion
+      }
+    }
+
+    /// Create palette from array of CHSV colors
+    CRGBPalette256& operator=(const CHSV rhs[256])
+    {
+      for(int i = 0; i < 256; ++i) {
+        entries[i] = rhs[i]; // implicit HSV-to-RGB conversion
+      }
+      return *this;
+    }
+
+    CRGBPalette256(const CRGBPalette16& rhs16)
+    {
+      UpscalePalette(rhs16, *this);
+    }
+
+    CRGBPalette256& operator=(const CRGBPalette16& rhs16)
+    {
+      UpscalePalette(rhs16, *this);
+      return *this;
+    }
+
+    CRGBPalette256(const TProgmemRGBPalette16& rhs)
+    {
+      CRGBPalette16 p16(rhs);
+      *this = p16;
+    }
+
+    CRGBPalette256& operator=(const TProgmemRGBPalette16& rhs)
+    {
+      CRGBPalette16 p16(rhs);
+      *this = p16;
+      return *this;
+    }
+
+    bool operator==(const CRGBPalette256 &rhs) const
+    {
+      const uint8_t* p = (const uint8_t*)(&(this->entries[0]));
+      const uint8_t* q = (const uint8_t*)(&(rhs.entries[0]));
+      if(p == q) return true;
+      for(uint16_t i = 0; i < (sizeof(entries)); ++i) {
+        if(*p != *q) return false;
+        ++p;
+        ++q;
+      }
+      return true;
+    }
+
+    bool operator!=(const CRGBPalette256 &rhs) const
+    {
+      return !(*this == rhs);
+    }
+
+    inline CRGB& operator[] (size_t x) __attribute__((always_inline))
+    {
+      return entries[x];
+    }
+
+    inline const CRGB& operator[] (size_t x) const __attribute__((always_inline))
+    {
+      return entries[x];
+    }
+
+    inline CRGB& operator[] (int x) __attribute__((always_inline))
+    {
+      return entries[(uint8_t)x];
+    }
+
+    inline const CRGB& operator[] (int x) const __attribute__((always_inline))
+    {
+      return entries[(uint8_t)x];
+    }
+
+    operator CRGB*()
+    {
+      return &(entries[0]);
+    }
+
+    CRGBPalette256(const CRGB& c1)
+    {
+      fill_solid_RGB(&(entries[0]), 256, c1);
+    }
+
+    CRGBPalette256(const CRGB& c1, const CRGB& c2)
+    {
+      fill_gradient_RGB(&(entries[0]), 256, c1, c2);
+    }
+
+    CRGBPalette256(const CRGB& c1, const CRGB& c2, const CRGB& c3)
+    {
+      fill_gradient_RGB(&(entries[0]), 256, c1, c2, c3);
+    }
+
+    CRGBPalette256(const CRGB& c1, const CRGB& c2, const CRGB& c3, const CRGB& c4)
+    {
+      fill_gradient_RGB(&(entries[0]), 256, c1, c2, c3, c4);
+    }
+
+    CRGBPalette256(TProgmemRGBGradientPalette_bytes progpal )
+    {
+      *this = progpal;
+    }
+
+    CRGBPalette256& operator=(TProgmemRGBGradientPalette_bytes progpal )
+    {
+      TRGBGradientPaletteEntryUnion* progent = (TRGBGradientPaletteEntryUnion*)(progpal);
+      TRGBGradientPaletteEntryUnion u;
+      u.dword = pgm_read_dword_near(progent);
+      CRGB rgbstart(u.r, u.g, u.b);
+
+      int indexstart = 0;
+      while(indexstart < 255) {
+        ++progent;
+        u.dword = pgm_read_dword_near(progent);
+        int indexend  = u.index;
+        CRGB rgbend(u.r, u.g, u.b);
+        fill_gradient_RGB(&(entries[0]), indexstart, rgbstart, indexend, rgbend);
+        indexstart = indexend;
+        rgbstart = rgbend;
+      }
+      return *this;
+    }
+
+    CRGBPalette256& loadDynamicGradientPalette(TDynamicRGBGradientPalette_bytes gpal )
+    {
+      TRGBGradientPaletteEntryUnion* ent = (TRGBGradientPaletteEntryUnion*)(gpal);
+      TRGBGradientPaletteEntryUnion u;
+      u = *ent;
+      CRGB rgbstart(u.r, u.g, u.b);
+
+      int indexstart = 0;
+      while(indexstart < 255) {
+        ++ent;
+        u = *ent;
+        int indexend  = u.index;
+        CRGB rgbend(u.r, u.g, u.b);
+        fill_gradient_RGB(&(entries[0]), indexstart, rgbstart, indexend, rgbend);
+        indexstart = indexend;
+        rgbstart = rgbend;
+      }
+      return *this;
+    }
 };
 
 #endif
