@@ -7,7 +7,7 @@
 #include <cstring> // for mem operations
 #include <pgmspace.h>
 
-// Code originally from FastLED version 3.6.0. Optimized for WLED use by @dedehai
+// Code originally from FastLED version 3.6.0.
 // Licensed unter MIT license, see LICENSE.txt for details
 
 // inline math functions
@@ -87,10 +87,10 @@ uint8_t beatsin8_t(accum88 beats_per_minute, uint8_t lowest = 0, uint8_t highest
 // templated 1:1 copy of FastLED's nblendPaletteTowardPalette
 // very slow for large palettes (CRGBPalette256)
 template <class T>
-void nblendPaletteTowardPalette(T& current, const T& target, size_t maxChanges = sizeof(T)/2) {
+void nblendPaletteTowardPalette(T& current, T& target, size_t maxChanges = sizeof(T)/2) {
   size_t   changes = 0;
-  uint8_t* p1 = (uint8_t*)current.entries;
-  uint8_t* p2 = (uint8_t*)target.entries;
+  uint8_t* p1 = (uint8_t*)((CRGB*)current);
+  const uint8_t* p2 = (const uint8_t*)((CRGB*)target);
 
   constexpr size_t totalChannels = sizeof(T);
   for (size_t i = 0; i < totalChannels; ++i) {
@@ -609,10 +609,12 @@ __attribute__((always_inline)) inline bool operator!= (const CRGB& lhs, const CR
 
 // RGB color palette with 16 discrete values
 class CRGBPalette16 {
-public:
+
   CRGB entries[16];
 
-  CRGBPalette16() {
+  public:
+
+  inline CRGBPalette16() {
     memset(entries, 0, sizeof(entries)); // default constructor: set all to black
   }
 
@@ -630,24 +632,24 @@ public:
   // Copy constructor
   CRGBPalette16(const CRGBPalette16& rhs) = default;
   //CRGBPalette16(const CRGBPalette16& rhs) {
-  //  memmove((void*)&(entries[0]), &(rhs.entries[0]), sizeof(entries));
+  //  memmove((void*)(CRGB*)entries, &(rhs.entries[0]), sizeof(entries));
   //}
 
   // Create palette from array of CRGB colors
   CRGBPalette16(const CRGB rhs[16]) {
-    memmove((void*)&(entries[0]), &(rhs[0]), sizeof(entries));
+    memmove((void*)(CRGB*)entries, &(rhs[0]), sizeof(entries));
   }
 
   // Copy assignment operator
   CRGBPalette16& operator=(const CRGBPalette16& rhs) = default;
   //CRGBPalette16& operator=(const CRGBPalette16& rhs) {
-  //  memmove((void*)&(entries[0]), &(rhs.entries[0]), sizeof(entries));
+  //  memmove((void*)(CRGB*)entries, &(rhs.entries[0]), sizeof(entries));
   //  return *this;
   //}
 
   // Create palette from array of CRGB colors
   CRGBPalette16& operator=(const CRGB rhs[16]) {
-    memmove((void*)&(entries[0]), &(rhs[0]), sizeof(entries));
+    memmove((void*)(CRGB*)entries, &(rhs[0]), sizeof(entries));
     return *this;
   }
 
@@ -686,37 +688,37 @@ public:
 
   // Array subscript operator
   inline CRGB& operator[](size_t x) __attribute__((always_inline)) {
-    return entries[x];
+    return entries[x<sizeof(entries)/sizeof(CRGB)?x:(sizeof(entries)/sizeof(CRGB))-1];
   }
 
   // Array subscript operator (const)
   inline const CRGB& operator[](size_t x) const __attribute__((always_inline)) {
-    return entries[x];
+    return entries[x<sizeof(entries)/sizeof(CRGB)?x:(sizeof(entries)/sizeof(CRGB))-1];
   }
 
   // Get the underlying pointer to the CRGB entries making up the palette
-  inline operator CRGB*() {
+  inline operator CRGB*() __attribute__((always_inline)) {
     return &(entries[0]);
   }
 
   // Create palette from a single CRGB color
-  CRGBPalette16(const CRGB& c1) {
-    fill_solid_RGB(&(entries[0]), 16, c1);
+  inline CRGBPalette16(const CRGB& c1) __attribute__((always_inline)) {
+    fill_solid_RGB((CRGB*)entries, 16, c1);
   }
 
   // Create palette from two CRGB colors
-  CRGBPalette16(const CRGB& c1, const CRGB& c2) {
-    fill_gradient_RGB(&(entries[0]), 16, c1, c2);
+  inline CRGBPalette16(const CRGB& c1, const CRGB& c2) __attribute__((always_inline)) {
+    fill_gradient_RGB((CRGB*)entries, 16, c1, c2);
   }
 
   // Create palette from three CRGB colors
-  CRGBPalette16(const CRGB& c1, const CRGB& c2, const CRGB& c3) {
-    fill_gradient_RGB(&(entries[0]), 16, c1, c2, c3);
+  inline CRGBPalette16(const CRGB& c1, const CRGB& c2, const CRGB& c3) __attribute__((always_inline)) {
+    fill_gradient_RGB((CRGB*)entries, 16, c1, c2, c3);
   }
 
   // Create palette from four CRGB colors
-  CRGBPalette16(const CRGB& c1, const CRGB& c2, const CRGB& c3, const CRGB& c4) {
-    fill_gradient_RGB(&(entries[0]), 16, c1, c2, c3, c4);
+  inline CRGBPalette16(const CRGB& c1, const CRGB& c2, const CRGB& c3, const CRGB& c4) __attribute__((always_inline)) {
+    fill_gradient_RGB((CRGB*)entries, 16, c1, c2, c3, c4);
   }
 
   // Creates a palette from a gradient palette in PROGMEM.
@@ -725,8 +727,7 @@ public:
   // that, if possible, every color represented in the gradient palette
   // is also represented in the CRGBPalette, this may not preserve original
   // color spacing, but will try to not omit small color bands.
-
-  CRGBPalette16(TProgmemRGBGradientPalette_bytes progpal) {
+  inline CRGBPalette16(TProgmemRGBGradientPalette_bytes progpal) __attribute__((always_inline)) {
     *this = progpal;
   }
 
@@ -765,7 +766,7 @@ public:
         }
         lastSlotUsed = iend8;
       }
-      fill_gradient_RGB(&(entries[0]), istart8, rgbstart, iend8, rgbend);
+      fill_gradient_RGB((CRGB*)entries, istart8, rgbstart, iend8, rgbend);
       indexstart = indexend;
       rgbstart = rgbend;
     }
@@ -808,7 +809,7 @@ public:
         }
         lastSlotUsed = iend8;
       }
-      fill_gradient_RGB(&(entries[0]), istart8, rgbstart, iend8, rgbend);
+      fill_gradient_RGB((CRGB*)entries, istart8, rgbstart, iend8, rgbend);
       indexstart = indexend;
       rgbstart = rgbend;
     }
@@ -818,189 +819,174 @@ public:
 
 /// RGB color palette with 256 discrete values
 class CRGBPalette256 {
+  CRGB entries[256];
+
   public:
-    CRGB entries[256];
 
-    CRGBPalette256() {};
+  CRGBPalette256() {
+    memset((void*)entries, 0, sizeof(entries));
+  };
 
-    CRGBPalette256(const CRGB& c00,const CRGB& c01,const CRGB& c02,const CRGB& c03,
-                  const CRGB& c04,const CRGB& c05,const CRGB& c06,const CRGB& c07,
-                  const CRGB& c08,const CRGB& c09,const CRGB& c10,const CRGB& c11,
-                  const CRGB& c12,const CRGB& c13,const CRGB& c14,const CRGB& c15)
-    {
-      CRGBPalette16 p16(c00,c01,c02,c03,c04,c05,c06,c07,c08,c09,c10,c11,c12,c13,c14,c15);
-      *this = p16;
-    };
+  CRGBPalette256(const CRGB& c00,const CRGB& c01,const CRGB& c02,const CRGB& c03,
+                const CRGB& c04,const CRGB& c05,const CRGB& c06,const CRGB& c07,
+                const CRGB& c08,const CRGB& c09,const CRGB& c10,const CRGB& c11,
+                const CRGB& c12,const CRGB& c13,const CRGB& c14,const CRGB& c15)
+  {
+    CRGBPalette16 p16(c00,c01,c02,c03,c04,c05,c06,c07,c08,c09,c10,c11,c12,c13,c14,c15);
+    *this = p16;
+  };
 
-    CRGBPalette256(const CRGBPalette256& rhs)
-    {
-      memmove((void *) &(entries[0]), &(rhs.entries[0]), sizeof(entries));
+  // copy constructor
+  CRGBPalette256(const CRGBPalette256& rhs) = default;
+  //inline CRGBPalette256(const CRGBPalette256& rhs) __attribute__((always_inline)) {
+  //  memmove((void *) (CRGB*)entries, &(rhs.entries[0]), sizeof(entries));
+  //}
+
+  inline CRGBPalette256(const CRGB rhs[256]) __attribute__((always_inline)) {
+    memmove((void *) (CRGB*)entries, &(rhs[0]), sizeof(entries));
+  }
+
+  // copy assignemnt
+  CRGBPalette256& operator=(const CRGBPalette256& rhs) = default;
+  //inline CRGBPalette256& operator=(const CRGBPalette256& rhs) __attribute__((always_inline)) {
+  //  memmove((void *) (CRGB*)entries, &(rhs.entries[0]), sizeof(entries));
+  //  return *this;
+  //}
+
+  /// Create palette from array of CRGB colors
+  inline CRGBPalette256& operator=(const CRGB rhs[256]) {
+    memmove((void *) (CRGB*)entries, &(rhs[0]), sizeof(entries));
+    return *this;
+  }
+
+  /// Create palette from array of CHSV colors
+  CRGBPalette256(const CHSV rhs[256]) {
+    for (int i = 0; i < 256; ++i) {
+      entries[i] = rhs[i]; // implicit HSV-to-RGB conversion
     }
-    CRGBPalette256(const CRGB rhs[256])
-    {
-      memmove((void *) &(entries[0]), &(rhs[0]), sizeof(entries));
-    }
+  }
 
-    CRGBPalette256& operator=(const CRGBPalette256& rhs)
-    {
-      memmove((void *) &(entries[0]), &(rhs.entries[0]), sizeof(entries));
-      return *this;
+  /// Create palette from array of CHSV colors
+  CRGBPalette256& operator=(const CHSV rhs[256]) {
+    for (int i = 0; i < 256; ++i) {
+      entries[i] = rhs[i]; // implicit HSV-to-RGB conversion
     }
-    /// Create palette from array of CRGB colors
-    CRGBPalette256& operator=(const CRGB rhs[256])
-    {
-      memmove((void *) &(entries[0]), &(rhs[0]), sizeof(entries));
-      return *this;
-    }
+    return *this;
+  }
 
-    /// Create palette from array of CHSV colors
-    CRGBPalette256(const CHSV rhs[256])
-    {
-      for(int i = 0; i < 256; ++i) {
-        entries[i] = rhs[i]; // implicit HSV-to-RGB conversion
-      }
-    }
+  inline CRGBPalette256(const CRGBPalette16& rhs16) __attribute__((always_inline)) {
+    UpscalePalette(rhs16, *this);
+  }
 
-    /// Create palette from array of CHSV colors
-    CRGBPalette256& operator=(const CHSV rhs[256])
-    {
-      for(int i = 0; i < 256; ++i) {
-        entries[i] = rhs[i]; // implicit HSV-to-RGB conversion
-      }
-      return *this;
-    }
+  inline CRGBPalette256& operator=(const CRGBPalette16& rhs16) __attribute__((always_inline)) {
+    UpscalePalette(rhs16, *this);
+    return *this;
+  }
 
-    CRGBPalette256(const CRGBPalette16& rhs16)
-    {
-      UpscalePalette(rhs16, *this);
-    }
+  inline CRGBPalette256(const TProgmemRGBPalette16& rhs) {
+    CRGBPalette16 p16(rhs);
+    *this = p16;
+  }
 
-    CRGBPalette256& operator=(const CRGBPalette16& rhs16)
-    {
-      UpscalePalette(rhs16, *this);
-      return *this;
-    }
+  CRGBPalette256& operator=(const TProgmemRGBPalette16& rhs) {
+    CRGBPalette16 p16(rhs);
+    *this = p16;
+    return *this;
+  }
 
-    CRGBPalette256(const TProgmemRGBPalette16& rhs)
-    {
-      CRGBPalette16 p16(rhs);
-      *this = p16;
+  bool operator==(const CRGBPalette256 &rhs) const {
+    const uint8_t* p = (const uint8_t*)(&(this->entries[0]));
+    const uint8_t* q = (const uint8_t*)(&(rhs.entries[0]));
+    if (p == q) return true;
+    for (uint16_t i = 0; i < (sizeof(entries)); ++i) {
+      if (*p != *q) return false;
+      ++p;
+      ++q;
     }
+    return true;
+  }
 
-    CRGBPalette256& operator=(const TProgmemRGBPalette16& rhs)
-    {
-      CRGBPalette16 p16(rhs);
-      *this = p16;
-      return *this;
-    }
+  inline bool operator!=(const CRGBPalette256 &rhs) const __attribute__((always_inline)) {
+    return !(*this == rhs);
+  }
 
-    bool operator==(const CRGBPalette256 &rhs) const
-    {
-      const uint8_t* p = (const uint8_t*)(&(this->entries[0]));
-      const uint8_t* q = (const uint8_t*)(&(rhs.entries[0]));
-      if(p == q) return true;
-      for(uint16_t i = 0; i < (sizeof(entries)); ++i) {
-        if(*p != *q) return false;
-        ++p;
-        ++q;
-      }
-      return true;
-    }
+  CRGB& operator[](size_t x) {
+    return entries[x<sizeof(entries)/sizeof(CRGB)?x:(sizeof(entries)/sizeof(CRGB))-1];
+  }
 
-    bool operator!=(const CRGBPalette256 &rhs) const
-    {
-      return !(*this == rhs);
-    }
+  const CRGB& operator[](size_t x) const {
+    return entries[x<sizeof(entries)/sizeof(CRGB)?x:(sizeof(entries)/sizeof(CRGB))-1];
+  }
 
-    inline CRGB& operator[] (size_t x) __attribute__((always_inline))
-    {
-      return entries[x];
-    }
+  inline CRGB& operator[](int x) __attribute__((always_inline)) {
+    return entries[(size_t)x];
+  }
 
-    inline const CRGB& operator[] (size_t x) const __attribute__((always_inline))
-    {
-      return entries[x];
-    }
+  inline const CRGB& operator[](int x) const __attribute__((always_inline)) {
+    return entries[(size_t)x];
+  }
 
-    inline CRGB& operator[] (int x) __attribute__((always_inline))
-    {
-      return entries[(uint8_t)x];
-    }
+  inline operator CRGB*() __attribute__((always_inline)) {
+    return &(entries[0]);
+  }
 
-    inline const CRGB& operator[] (int x) const __attribute__((always_inline))
-    {
-      return entries[(uint8_t)x];
-    }
+  inline CRGBPalette256(const CRGB& c1) __attribute__((always_inline)) {
+    fill_solid_RGB((CRGB*)entries, 256, c1);
+  }
 
-    operator CRGB*()
-    {
-      return &(entries[0]);
-    }
+  inline CRGBPalette256(const CRGB& c1, const CRGB& c2) __attribute__((always_inline)) {
+    fill_gradient_RGB((CRGB*)entries, 256, c1, c2);
+  }
 
-    CRGBPalette256(const CRGB& c1)
-    {
-      fill_solid_RGB(&(entries[0]), 256, c1);
-    }
+  inline CRGBPalette256(const CRGB& c1, const CRGB& c2, const CRGB& c3) __attribute__((always_inline)) {
+    fill_gradient_RGB((CRGB*)entries, 256, c1, c2, c3);
+  }
 
-    CRGBPalette256(const CRGB& c1, const CRGB& c2)
-    {
-      fill_gradient_RGB(&(entries[0]), 256, c1, c2);
-    }
+  inline CRGBPalette256(const CRGB& c1, const CRGB& c2, const CRGB& c3, const CRGB& c4) __attribute__((always_inline)) {
+    fill_gradient_RGB((CRGB*)entries, 256, c1, c2, c3, c4);
+  }
 
-    CRGBPalette256(const CRGB& c1, const CRGB& c2, const CRGB& c3)
-    {
-      fill_gradient_RGB(&(entries[0]), 256, c1, c2, c3);
-    }
+  inline CRGBPalette256(TProgmemRGBGradientPalette_bytes progpal) __attribute__((always_inline)) {
+    *this = progpal;
+  }
 
-    CRGBPalette256(const CRGB& c1, const CRGB& c2, const CRGB& c3, const CRGB& c4)
-    {
-      fill_gradient_RGB(&(entries[0]), 256, c1, c2, c3, c4);
-    }
+  CRGBPalette256& operator=(TProgmemRGBGradientPalette_bytes progpal) {
+    TRGBGradientPaletteEntryUnion* progent = (TRGBGradientPaletteEntryUnion*)(progpal);
+    TRGBGradientPaletteEntryUnion u;
+    u.dword = pgm_read_dword_near(progent);
+    CRGB rgbstart(u.r, u.g, u.b);
 
-    CRGBPalette256(TProgmemRGBGradientPalette_bytes progpal )
-    {
-      *this = progpal;
-    }
-
-    CRGBPalette256& operator=(TProgmemRGBGradientPalette_bytes progpal )
-    {
-      TRGBGradientPaletteEntryUnion* progent = (TRGBGradientPaletteEntryUnion*)(progpal);
-      TRGBGradientPaletteEntryUnion u;
+    int indexstart = 0;
+    while(indexstart < 255) {
+      ++progent;
       u.dword = pgm_read_dword_near(progent);
-      CRGB rgbstart(u.r, u.g, u.b);
-
-      int indexstart = 0;
-      while(indexstart < 255) {
-        ++progent;
-        u.dword = pgm_read_dword_near(progent);
-        int indexend  = u.index;
-        CRGB rgbend(u.r, u.g, u.b);
-        fill_gradient_RGB(&(entries[0]), indexstart, rgbstart, indexend, rgbend);
-        indexstart = indexend;
-        rgbstart = rgbend;
-      }
-      return *this;
+      int indexend  = u.index;
+      CRGB rgbend(u.r, u.g, u.b);
+      fill_gradient_RGB((CRGB*)entries, indexstart, rgbstart, indexend, rgbend);
+      indexstart = indexend;
+      rgbstart = rgbend;
     }
+    return *this;
+  }
 
-    CRGBPalette256& loadDynamicGradientPalette(TDynamicRGBGradientPalette_bytes gpal )
-    {
-      TRGBGradientPaletteEntryUnion* ent = (TRGBGradientPaletteEntryUnion*)(gpal);
-      TRGBGradientPaletteEntryUnion u;
+  CRGBPalette256& loadDynamicGradientPalette(TDynamicRGBGradientPalette_bytes gpal) {
+    TRGBGradientPaletteEntryUnion* ent = (TRGBGradientPaletteEntryUnion*)(gpal);
+    TRGBGradientPaletteEntryUnion u;
+    u = *ent;
+    CRGB rgbstart(u.r, u.g, u.b);
+
+    int indexstart = 0;
+    while(indexstart < 255) {
+      ++ent;
       u = *ent;
-      CRGB rgbstart(u.r, u.g, u.b);
-
-      int indexstart = 0;
-      while(indexstart < 255) {
-        ++ent;
-        u = *ent;
-        int indexend  = u.index;
-        CRGB rgbend(u.r, u.g, u.b);
-        fill_gradient_RGB(&(entries[0]), indexstart, rgbstart, indexend, rgbend);
-        indexstart = indexend;
-        rgbstart = rgbend;
-      }
-      return *this;
+      int indexend  = u.index;
+      CRGB rgbend(u.r, u.g, u.b);
+      fill_gradient_RGB((CRGB*)entries, indexstart, rgbstart, indexend, rgbend);
+      indexstart = indexend;
+      rgbstart = rgbend;
     }
+    return *this;
+  }
 };
 
 #endif

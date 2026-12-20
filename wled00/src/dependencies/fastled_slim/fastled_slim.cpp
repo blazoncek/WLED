@@ -130,23 +130,23 @@ __attribute__((optimize("O2"))) void hsv2rgb_rainbow(uint16_t h, uint8_t s, uint
 
 // black body radiation to RGB
 CRGB HeatColor(uint8_t temperature) {
-    CRGB heatcolor;
-    uint8_t t192 = (((int)temperature * 191) >> 8) + (temperature ? 1 : 0); // scale down, but keep 1 as minimum
-    // calculate a value that ramps up from zero to 255 in each 'third' of the scale.
-    uint8_t heatramp = t192 & 0x3F; // 0..63
-    heatramp <<= 2; // scale up to 0..252
-    heatcolor.r = 255;
-    heatcolor.b = 0;
-    if(t192 & 0x80) { // we're in the hottest third
-        heatcolor.g = 255; // full green
-        heatcolor.b = heatramp; // ramp up blue
-    } else if(t192 & 0x40) { // we're in the middle third
-        heatcolor.g = heatramp; // ramp up green
-    } else { // we're in the coolest third
-        heatcolor.r = heatramp; // ramp up red
-        heatcolor.g = 0; // no green
-    }
-    return heatcolor;
+  CRGB heatcolor;
+  uint8_t t192 = (((int)temperature * 191) >> 8) + (temperature ? 1 : 0); // scale down, but keep 1 as minimum
+  // calculate a value that ramps up from zero to 255 in each 'third' of the scale.
+  uint8_t heatramp = t192 & 0x3F; // 0..63
+  heatramp <<= 2; // scale up to 0..252
+  heatcolor.r = 255;
+  heatcolor.b = 0;
+  if (t192 & 0x80) { // we're in the hottest third
+    heatcolor.g = 255; // full green
+    heatcolor.b = heatramp; // ramp up blue
+  } else if (t192 & 0x40) { // we're in the middle third
+    heatcolor.g = heatramp; // ramp up green
+  } else { // we're in the coolest third
+    heatcolor.r = heatramp; // ramp up red
+    heatcolor.g = 0; // no green
+  }
+  return heatcolor;
 }
 
 // CRGB color fill functions (from fastled, used for color palettes)
@@ -355,34 +355,31 @@ uint8_t beat8(uint16_t beats_per_minute, uint32_t timebase) {
 }
 
 // Generates a 16-bit sine wave at a given BPM that oscillates within a given range. see fastled for details.
-uint16_t beatsin88_t(accum88 beats_per_minute_88, uint16_t lowest, uint16_t highest, uint32_t timebase, uint16_t phase_offset)
-{
-    uint16_t beat = beat88( beats_per_minute_88, timebase);
-    uint16_t beatsin (sin16_C( beat + phase_offset) + 32768);
-    uint16_t rangewidth = highest - lowest;
-    uint16_t scaledbeat = scale16( beatsin, rangewidth);
-    uint16_t result = lowest + scaledbeat;
-    return result;
+uint16_t beatsin88_t(accum88 beats_per_minute_88, uint16_t lowest, uint16_t highest, uint32_t timebase, uint16_t phase_offset) {
+  uint16_t beat = beat88( beats_per_minute_88, timebase);
+  uint16_t beatsin (sin16_C( beat + phase_offset) + 32768);
+  uint16_t rangewidth = highest - lowest;
+  uint16_t scaledbeat = scale16( beatsin, rangewidth);
+  uint16_t result = lowest + scaledbeat;
+  return result;
 }
 
 // Generates a 16-bit sine wave at a given BPM that oscillates within a given range. see fastled for details.
-uint16_t beatsin16_t(accum88 beats_per_minute, uint16_t lowest, uint16_t highest, uint32_t timebase, uint16_t phase_offset)
-{
-    uint16_t beat = beat16( beats_per_minute, timebase);
-    uint16_t beatsin = (sin16_C( beat + phase_offset) + 32768);
-    uint16_t rangewidth = highest - lowest;
-    uint16_t scaledbeat = scale16( beatsin, rangewidth);
-    uint16_t result = lowest + scaledbeat;
-    return result;
+uint16_t beatsin16_t(accum88 beats_per_minute, uint16_t lowest, uint16_t highest, uint32_t timebase, uint16_t phase_offset) {
+  uint16_t beat = beat16( beats_per_minute, timebase);
+  uint16_t beatsin = (sin16_C( beat + phase_offset) + 32768);
+  uint16_t rangewidth = highest - lowest;
+  uint16_t scaledbeat = scale16( beatsin, rangewidth);
+  uint16_t result = lowest + scaledbeat;
+  return result;
 }
 
 // Generates an 8-bit sine wave at a given BPM that oscillates within a given range. see fastled for details.
-uint8_t beatsin8_t(accum88 beats_per_minute, uint8_t lowest, uint8_t highest, uint32_t timebase, uint8_t phase_offset)
-{
-    uint8_t beat = beat8( beats_per_minute, timebase);
-    uint8_t beatsin = sin8_C( beat + phase_offset);
-    uint8_t rangewidth = highest - lowest;
-    uint8_t scaledbeat = scale8( beatsin, rangewidth);
-    uint8_t result = lowest + scaledbeat;
-    return result;
+uint8_t beatsin8_t(accum88 beats_per_minute, uint8_t lowest, uint8_t highest, uint32_t timebase, uint8_t phase_offset) {
+  uint8_t beat = beat8( beats_per_minute, timebase);
+  uint8_t beatsin = sin8_C( beat + phase_offset);
+  uint8_t rangewidth = highest - lowest;
+  uint8_t scaledbeat = scale8( beatsin, rangewidth);
+  uint8_t result = lowest + scaledbeat;
+  return result;
 }

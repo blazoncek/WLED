@@ -1910,8 +1910,8 @@ uint16_t mode_fire_2012() {
       const uint8_t o = SEGMENT.hasWhite() ? 0 : 255;
       for (unsigned j = 0; j < SEGLEN; j++) {
         // prevent use of blend region (241-255) from palette by LINEARBLEND_NOWRAP
-        CRGBA color = ColorFromPalette(SEGPALETTE, heat[j], 255, LINEARBLEND_NOWRAP); color.setOpacity(o);
-        SEGMENT.setPixelColor(indexToVStrip(j, stripNr), color);
+        CRGBA color = ColorFromPalette(SEGPALETTE, heat[j], 255, LINEARBLEND_NOWRAP);
+        SEGMENT.setPixelColor(indexToVStrip(j, stripNr), color.setOpacity(o));
       }
     }
   };
@@ -5517,7 +5517,7 @@ uint16_t mode_2DSunradiation(void) {                   // By: ldirko https://edi
   uint8_t someVal = SEGMENT.speed/4;             // Was 25.
   for (int j = 0; j < (rows + 2); j++) {
     for (int i = 0; i < (cols + 2); i++) {
-      int8_t col = perlin3D_raw(i * someVal, j * someVal, t) / downscale;
+      int8_t col = perlin3D_raw(i * someVal, j * someVal, t) / downscale; // was inoise8_raw()
       bump[index++] = col;
     }
   }
@@ -5536,7 +5536,8 @@ uint16_t mode_2DSunradiation(void) {                   // By: ldirko https://edi
       int temp = difx * difx + dify * dify;
       int col = 255 - temp / magnify; //8 its a size of effect
       if (col < 0) col = 0;
-      SEGMENT.setPixelColorXY(x, y, ColorFromPalette(SEGPALETTE, col / (3.0f-(float)(SEGMENT.intensity)/128.f)));
+      //SEGMENT.setPixelColorXY(x, y, CRGBA(ColorFromPalette(SEGPALETTE, col / (3.0f-(float)(SEGMENT.intensity)/128.f))).setOpacity(o));
+      SEGMENT.setPixelColorXY(x, y, SEGMENT.color_from_palette(col / (3.0f-(float)(SEGMENT.intensity)/128.f), false, PALETTE_FIXED, 0));
     }
     yindex += (cols + 2);
   }
