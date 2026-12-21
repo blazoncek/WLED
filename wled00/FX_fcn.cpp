@@ -172,8 +172,11 @@ Segment& Segment::operator= (Segment &&orig) noexcept {
 }
 
 void Segment::apply(const Segment::Parameters &p) {
-  DEBUGFX_PRINTF_P(PSTR("-- Parameters: [%d,%d]:[%d,%d] p:%d,%d,%d c:[%08x,%08x,%08x] D:%x\n"),
-    (int)p.start, (int)p.stop, (int)p.startY, (int)p.stopY, (int)p.mode, (int)p.palette, (int)p.opacity, (int)p.colors[0].color32, (int)p.colors[1].color32, (int)p.colors[2].color32, p.differsFrom(*this)
+  DEBUGFX_PRINTF_P(PSTR("-- Parameters: [%d,%d]:[%d,%d] p:%d,%d,%d c:[%08x,%08x,%08x] lD:%d D:%x\n"),
+    (int)p.start, (int)p.stop, (int)p.startY, (int)p.stopY,
+    (int)p.mode, (int)p.palette, (int)p.opacity,
+    (int)p.colors[0].color32, (int)p.colors[1].color32, (int)p.colors[2].color32,
+    (int)p.modeDefaults, p.differsFrom(*this)
   );
   // this may stop transition
   setGeometry(p.start, p.stop, p.grouping, p.spacing, p.offset, p.startY, p.stopY, p.map1D2D);
@@ -182,7 +185,7 @@ void Segment::apply(const Segment::Parameters &p) {
   if (getLightCapabilities() & (SEG_CAPABILITY_RGB | SEG_CAPABILITY_W)) {
     // these start or update transition
     setMode(p.mode, p.modeDefaults);
-    setPalette(getLightCapabilities() & SEG_CAPABILITY_RGB ? p.palette : 0); // only apply palette to RGB segment
+    if (!p.modeDefaults) setPalette(getLightCapabilities() & SEG_CAPABILITY_RGB ? p.palette : 0); // only apply palette to RGB segment
     setOpacity(p.opacity);
     setCCT(p.cct);
     for (size_t i = 0; i < NUM_COLORS; i++) setColor(i, p.colors[i].color32); // correctly sets W/alpha
@@ -199,17 +202,20 @@ void Segment::apply(const Segment::Parameters &p) {
   if (on != p.on) setOption(SEG_OPTION_ON, p.on);
   // these do not start transition
   options = (options & 0b1100000000100101U) | (p.options & ~0b1100000000100101U); // ignore "selected", "set", "on" and "reset" options ("on" set above)
-  speed = p.speed;
-  intensity = p.intensity;
-  custom1 = p.custom1;
-  custom2 = p.custom2;
-  custom3 = p.custom3;
-  check1 = p.check1;
-  check2 = p.check2;
-  check3 = p.check3;
-  blendMode = p.blendMode;
-  zoomAmount = p.zoomAmount;
-  rotateSpeed = p.rotateSpeed;
+  if (!p.modeDefaults) {
+    // if loading defaults is requested then we do not apply manually defined values (that would be an uncommon scenario)
+    speed = p.speed;
+    intensity = p.intensity;
+    custom1 = p.custom1;
+    custom2 = p.custom2;
+    custom3 = p.custom3;
+    check1 = p.check1;
+    check2 = p.check2;
+    check3 = p.check3;
+    blendMode = p.blendMode;
+    zoomAmount = p.zoomAmount;
+    rotateSpeed = p.rotateSpeed;
+  }
 }
 
 // allocates effect data buffer on heap and initialises (erases) it
@@ -691,6 +697,7 @@ Segment &Segment::setMode(uint8_t fx, bool loadDefaults) {
     int sOpt;
     // load default values from effect string
     if (loadDefaults) {
+      DEBUGFX_PRINTF_P(PSTR("-- Loading effect defaults\n"), fx);
       sOpt = extractModeDefaults(fx, "sx");  speed     = (sOpt >= 0) ? sOpt : DEFAULT_SPEED;
       sOpt = extractModeDefaults(fx, "ix");  intensity = (sOpt >= 0) ? sOpt : DEFAULT_INTENSITY;
       sOpt = extractModeDefaults(fx, "c1");  custom1   = (sOpt >= 0) ? sOpt : DEFAULT_C1;
