@@ -5504,8 +5504,8 @@ uint16_t mode_2DSunradiation(void) {                   // By: ldirko https://edi
   int8_t *bump = reinterpret_cast<int8_t*>(SEGENV.data);
 
   // softhack007
-  const int minSize = min(cols, rows);
-  const int magnify = (minSize <= 32) ? 8 : (minSize < 64) ? 16 : 32; // original effect used 8
+  const int minSize = constrain(min(cols, rows), 8, 128);
+  const int magnify = map(minSize, 8, 128, 8, 64); // original effect used 8
   int downscale = (minSize > 63) ? 1 : 2;        // more detailed bumpmap
 
   if (SEGENV.call == 0) {
@@ -5517,7 +5517,7 @@ uint16_t mode_2DSunradiation(void) {                   // By: ldirko https://edi
   uint8_t someVal = SEGMENT.speed/4;             // Was 25.
   for (int j = 0; j < (rows + 2); j++) {
     for (int i = 0; i < (cols + 2); i++) {
-      int8_t col = perlin3D_raw(i * someVal, j * someVal, t) / downscale; // was inoise8_raw()
+      int8_t col = inoise8_raw(i * someVal, j * someVal, t) / downscale;
       bump[index++] = col;
     }
   }
@@ -5537,7 +5537,7 @@ uint16_t mode_2DSunradiation(void) {                   // By: ldirko https://edi
       int col = 255 - temp / magnify; //8 its a size of effect
       if (col < 0) col = 0;
       //SEGMENT.setPixelColorXY(x, y, CRGBA(ColorFromPalette(SEGPALETTE, col / (3.0f-(float)(SEGMENT.intensity)/128.f))).setOpacity(o));
-      SEGMENT.setPixelColorXY(x, y, SEGMENT.color_from_palette(col / (3.0f-(float)(SEGMENT.intensity)/128.f), false, PALETTE_FIXED, 0));
+      SEGMENT.setPixelColorXY(x, y, SEGMENT.color_from_palette(col / (3.0f-(float)(SEGMENT.intensity)/128.f), false, PALETTE_FIXED, 255));
     }
     yindex += (cols + 2);
   }

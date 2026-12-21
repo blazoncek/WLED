@@ -18,7 +18,9 @@ __attribute__ ((always_inline)) inline uint8_t  qadd8(uint8_t i, uint8_t j) { un
 __attribute__ ((always_inline)) inline uint8_t  qsub8(uint8_t i, uint8_t j) { int t = i - j; return t < 0 ? 0 : t; }
 __attribute__ ((always_inline)) inline uint8_t  qmul8(uint8_t i, uint8_t j) { unsigned p = (unsigned)i * (unsigned)j; return p > 255 ? 255 : p; }
 __attribute__ ((always_inline)) inline int8_t   abs8(int8_t i) { return i < 0 ? -i : i; }
-__attribute__ ((always_inline)) inline int8_t   lerp8by8(uint8_t a, uint8_t b, uint8_t frac) { return a + ((((int32_t)b - (int32_t)a) * ((int32_t)frac+1)) >> 8); }
+__attribute__ ((always_inline)) inline int8_t   avg7(int8_t i, int8_t j) { return (i >> 1) + (j >> 1) + (i & 0x1); } // Calculate an integer average of two signed 7-bit integers
+__attribute__ ((always_inline)) inline uint8_t  lerp8by8(uint8_t a, uint8_t b, uint8_t frac) { return a + ((((int32_t)b - (int32_t)a) * ((int32_t)frac+1)) >> 8); }
+__attribute__ ((always_inline)) inline int8_t   lerp7by8(int8_t a, int8_t b, uint8_t frac) { return a + ((((int32_t)b - (int32_t)a) * ((int32_t)frac + 1)) >> 8); } // (int8_t)(int32_t >> 8) keeps sign valid
 
 //forward declarations
 struct CRGB;
@@ -83,6 +85,8 @@ uint8_t beat8(uint16_t beats_per_minute, uint32_t timebase = 0);
 uint16_t beatsin88_t(accum88 beats_per_minute_88, uint16_t lowest = 0, uint16_t highest = 65535, uint32_t timebase = 0, uint16_t phase_offset = 0);
 uint16_t beatsin16_t(accum88 beats_per_minute, uint16_t lowest = 0, uint16_t highest = 65535, uint32_t timebase = 0, uint16_t phase_offset = 0);
 uint8_t beatsin8_t(accum88 beats_per_minute, uint8_t lowest = 0, uint8_t highest = 255, uint32_t timebase = 0, uint8_t phase_offset = 0);
+
+int8_t inoise8_raw(uint16_t x, uint16_t y, uint16_t z);
 
 // templated 1:1 copy of FastLED's nblendPaletteTowardPalette
 // very slow for large palettes (CRGBPalette256)
