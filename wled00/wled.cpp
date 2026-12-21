@@ -56,7 +56,7 @@ void WLED::reset(bool factory)
 void WLED::loop()
 {
   static uint32_t      lastHeap = UINT32_MAX;
-  static unsigned long heapTime = 0;
+  static unsigned long heapTime = 0;  // periodical check for available heap
 #if defined(WLED_DEBUG) && defined(WLED_DEBUG_STATS)
   static unsigned long lastRun = 0;
   unsigned long        loopMillis = millis();
@@ -81,7 +81,7 @@ void WLED::loop()
   handleSerial();
   #endif
   handleImprovWifiScan();
-  handleNotifications(); // handles UDP packets
+  handleNotifications(); // handles incoming UDP packets and transmits notifications
   #ifdef WLED_ENABLE_DMX
   handleDMX();
   #endif
@@ -166,24 +166,9 @@ void WLED::loop()
   if (mDNSenabled) MDNS.update();
 #endif
 
-  //millis() rolls over every 50 days
-  if (lastMqttReconnectAttempt > millis()) {
-    rolloverMillis++;
-    lastMqttReconnectAttempt = 0UL;
-    ntpNextSyncTime = 0UL;  // force new NTP query
-    strip.restartRuntime();
-  }
-  if (millis() - lastMqttReconnectAttempt > 30000 || lastMqttReconnectAttempt == 0) { // lastMqttReconnectAttempt==0 forces immediate broadcast
-    lastMqttReconnectAttempt = millis();
-    #ifndef WLED_DISABLE_MQTT
-    initMqtt();
-    #endif
-    yield();
-    // refresh WLED nodes list
-    refreshNodeList();
-    if (nodeBroadcastEnabled) sendSysInfoUDP();
-    yield();
-  }
+  #ifndef WLED_DISABLE_MQTT
+  initMqtt(); // creates an instance and tries to connect; once connected does nothing
+  #endif
 
   // 15min PIN time-out
   if (strlen(settingsPIN)>0 && correctPIN && millis() - lastEditTime > PIN_TIMEOUT) {
@@ -191,6 +176,12 @@ void WLED::loop()
     createEditHandler(false);
   }
 
+  // handle millis() overflow/rollover
+  if (heapTime > millis()) {
+    rolloverMillis++;
+    ntpNextSyncTime = 0UL;  // force new NTP query
+    strip.restartRuntime();
+  }
   // reconnect WiFi to clear stale allocations if heap gets too low
   if (millis() - heapTime > 15000) {
     uint32_t heap = getFreeHeapSize();
@@ -892,7 +883,6 @@ void WLED::connected()
   }
   reconnectHue();
 #endif
-  lastMqttReconnectAttempt = 0; // force immediate update (MQTT & node broadcast)
 
 #ifndef WLED_DISABLE_ESPNOW
   initESPNow(!WiFi.isConnected()); // if we are connected using Ethernet init ESP-NOW with hidden AP

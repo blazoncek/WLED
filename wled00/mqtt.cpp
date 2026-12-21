@@ -159,10 +159,9 @@ class bufferPrint : public Print {
 }; // anonymous namespace
 
 
-void publishMqtt()
-{
+void publishMqtt() {
   if (!WLED_MQTT_CONNECTED) return;
-  DEBUG_PRINTLN(F("Publish MQTT"));
+  DEBUG_PRINTLN(F("MQTT publish"));
 
   if (UsermodManager::publishMqtt()) return; // usermod can override this function
 
@@ -191,8 +190,7 @@ void publishMqtt()
 
 //HA autodiscovery was removed in favor of the native integration in HA v0.102.0
 
-bool initMqtt()
-{
+bool initMqtt() {
   if (!mqttEnabled || mqttServer[0] == 0 || !WLED_CONNECTED) return false;
 
   if (mqtt == nullptr) {
@@ -204,27 +202,16 @@ bool initMqtt()
   }
   if (mqtt->connected()) return true;
 
-  DEBUG_PRINTLN(F("Reconnecting MQTT"));
-  IPAddress mqttIP;
-  if (mqttIP.fromString(mqttServer)) //see if server is IP or domain
-  {
-    mqtt->setServer(mqttIP, mqttPort);
-  } else {
-    #ifdef ARDUINO_ARCH_ESP32
-    String mqttMDNS = mqttServer;
-    mqttMDNS.toLowerCase(); // make sure we have a lowercase hostname
-    int pos = mqttMDNS.indexOf(F(".local"));
-    if (pos > 0) mqttMDNS.remove(pos); // remove .local domain if present (and anything following it)
-    if (mDNSenabled && mqttMDNS.length() > 0 && mqttMDNS.indexOf('.') < 0) { // if mDNS is enabled and server does not have domain
-      mqttIP = MDNS.queryHost(mqttMDNS.c_str());
-      if (mqttIP != IPAddress()) // if MDNS resolved the hostname
-        mqtt->setServer(mqttIP, mqttPort);
-      else
-        mqtt->setServer(mqttServer, mqttPort);
-    } else
-    #endif
-      mqtt->setServer(mqttServer, mqttPort);
-  }
+  // we will use our own resolver to accomodate mDNS queries
+  IPAddress mqttIP = resolveHostname(mqttServer, false);
+  if (mqttIP == (uint32_t)0) return false;
+
+  static unsigned long lastMqttReconnectAttempt = 0;
+  if (!(millis() - lastMqttReconnectAttempt > 30000 || lastMqttReconnectAttempt == 0)) return false;
+  lastMqttReconnectAttempt = millis();
+
+  DEBUG_PRINT(F("MQTT reconnecting ")); DEBUG_PRINTLN(mqttServer);
+  mqtt->setServer(mqttIP, mqttPort);
   mqtt->setClientId(mqttClientID);
   if (mqttUser[0] && mqttPass[0]) mqtt->setCredentials(mqttUser, mqttPass);
 

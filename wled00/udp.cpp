@@ -495,24 +495,34 @@ static void sendTPM2Ack() {
 }
 
 
-void handleNotifications()
-{
-  IPAddress localIP;
+void handleNotifications() {
+  if (!WLED_CONNECTED) return;
+
+  unsigned long now = millis();
 
   //send second notification if enabled
-  if(udpConnected && (notificationCount < udpNumRetries) && ((millis()-notificationSentTime) > 250)){
+  if(udpConnected && (notificationCount < udpNumRetries) && ((now - notificationSentTime) > 250)) {
     notify(notificationSentCallMode,true);
   }
 
-  if (e131NewData && millis() - strip.getLastShow() > 15)
-  {
+  if (e131NewData && now - strip.getLastShow() > 15) {
     e131NewData = false;
     if (useMainSegmentOnly) strip.trigger();
     else                    strip.show();
   }
 
+  // refresh WLED nodes list
+  static unsigned long nextSysInfoUpdate = 0;
+  if (now > nextSysInfoUpdate) {
+    DEBUG_PRINTLN(F("UDP sysinfo broadcast"));
+    nextSysInfoUpdate = now + 30000;
+    if (nextSysInfoUpdate < now) nextSysInfoUpdate = -1UL;  // millis() will rollover in less than 30s
+    refreshNodeList();
+    if (nodeBroadcastEnabled) sendSysInfoUDP();
+  }
+  
   //unlock strip when realtime UDP times out
-  if (realtimeMode && millis() > realtimeTimeout) exitRealtime();
+  if (realtimeMode && now > realtimeTimeout) exitRealtime();
 
   //receive UDP notifications
   if (!udpConnected) return;
@@ -561,7 +571,7 @@ void handleNotifications()
     return;
   }
 
-  localIP = Network.localIP();
+  IPAddress localIP = Network.localIP();
   //notifier and UDP realtime
   if (!packetSize) return;
   if (!isSupp && notifierUdp.remoteIP() == localIP) {

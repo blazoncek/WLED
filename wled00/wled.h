@@ -9,7 +9,7 @@
 
 // version code in format yymmddb (b = daily build)
 #ifndef AUTOBUILD
-#define VERSION 2612200
+#define VERSION 2612210
 #else
 #define VERSION BUILD
 #endif
@@ -446,7 +446,6 @@ WLED_GLOBAL bool e131SkipOutOfSequence _INIT(false);                  // freeze 
 WLED_GLOBAL uint16_t DMXAddress        _INIT(1);                      // DMX start address of fixture, a.k.a. first Channel [for E1.31 (sACN) protocol]
 
 // mqtt
-WLED_GLOBAL unsigned long lastMqttReconnectAttempt _INIT(0);  // used for other periodic tasks too
 #ifndef WLED_DISABLE_MQTT
   #ifndef MQTT_MAX_TOPIC_LEN
     #define MQTT_MAX_TOPIC_LEN 32
