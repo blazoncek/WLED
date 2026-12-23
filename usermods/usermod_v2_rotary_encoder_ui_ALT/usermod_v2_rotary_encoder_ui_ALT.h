@@ -176,14 +176,8 @@ class RotaryEncoderUIUsermod : public Usermod {
     void* display;
   #endif
 
-    // Pointers the start of the mode names within JSON_mode_names
-    const char **modes_qstrings;
-
     // Array of mode indexes in alphabetical order.
     byte *modes_alpha_indexes;
-
-    // Pointers the start of the palette names within JSON_palette_names
-    const char **palettes_qstrings;
 
     // Array of palette indexes in alphabetical order.
     byte *palettes_alpha_indexes;
@@ -203,6 +197,7 @@ class RotaryEncoderUIUsermod : public Usermod {
     byte presetHigh;
     byte presetLow;
 
+    bool sorted;
     bool applyToAll;
 
     bool initDone;
@@ -263,9 +258,7 @@ class RotaryEncoderUIUsermod : public Usermod {
       , currentSat1(255)
       , currentCCT(128)
       , display(nullptr)
-      , modes_qstrings(nullptr)
       , modes_alpha_indexes(nullptr)
-      , palettes_qstrings(nullptr)
       , palettes_alpha_indexes(nullptr)
       , currentEffectAndPaletteInitialized(false)
       , effectCurrentIndex(0)
@@ -274,6 +267,7 @@ class RotaryEncoderUIUsermod : public Usermod {
       , knownPalette(0)
       , presetHigh(0)
       , presetLow(0)
+      , sorted(false)
       , applyToAll(true)
       , initDone(false)
       , enabled(true)
@@ -392,14 +386,8 @@ byte RotaryEncoderUIUsermod::readPin(uint8_t pin) {
  * modes_alpha_indexes and palettes_alpha_indexes.
  */
 void RotaryEncoderUIUsermod::sortModesAndPalettes() {
-  DEBUGUM_PRINTF_P(PSTR("Sorting modes: %d\n"), (int)strip.getModeCount());
-  //modes_qstrings = re_findModeStrings(JSON_mode_names, strip.getModeCount());
-  modes_qstrings = strip.getModeDataSrc();
-  modes_alpha_indexes = re_initIndexArray(strip.getModeCount());
-  re_sortModes(modes_qstrings, modes_alpha_indexes, strip.getModeCount(), MODE_SORT_SKIP_COUNT);
-
   DEBUGUM_PRINTF_P(PSTR("Sorting palettes: %d (%u)\n"), getPaletteCount(), customPalettes.size());
-  palettes_qstrings = re_findModeStrings(JSON_palette_names, getPaletteCount()); // need to include custom palettes (as it does malloc())
+  const char **palettes_qstrings = re_findModeStrings(JSON_palette_names, getPaletteCount()); // need to include custom palettes (as it does malloc())
   palettes_alpha_indexes = re_initIndexArray(getPaletteCount()); // need to include custom palettes (as it does malloc())
   if (customPalettes.size()) {
     // append custom palettes at the end
@@ -413,6 +401,17 @@ void RotaryEncoderUIUsermod::sortModesAndPalettes() {
   int skipPaletteCount = 1;
   while (pgm_read_byte_near(palettes_qstrings[skipPaletteCount]) == '*') skipPaletteCount++;
   re_sortModes(palettes_qstrings, palettes_alpha_indexes, FIXED_PALETTE_COUNT, skipPaletteCount); // only sort the fixed palettes, avoid dynamic and custom palettes
+  d_free(palettes_qstrings);
+
+  const size_t numModes = strip.getModeCount();
+  DEBUGUM_PRINTF_P(PSTR("Sorting modes: %u\n"), numModes);
+  std::vector<const char*> modes_qstrings;
+  modes_qstrings.reserve(numModes);
+  for (size_t i = 0; i < numModes; i++) {
+    modes_qstrings.emplace_back(strip.getModeData(i));
+  }
+  modes_alpha_indexes = re_initIndexArray(numModes);
+  re_sortModes(&(modes_qstrings[0]), modes_alpha_indexes, numModes, MODE_SORT_SKIP_COUNT);
 }
 
 byte *RotaryEncoderUIUsermod::re_initIndexArray(int numModes) {
@@ -482,8 +481,6 @@ void RotaryEncoderUIUsermod::re_sortModes(const char **modeNames, byte *indexes,
   */
 void RotaryEncoderUIUsermod::setup()
 {
-  DEBUGUM_PRINTLN(F("Usermod Rotary Encoder init."));
-
   if (usePcf8574) {
     if (i2c_sda < 0 || i2c_scl < 0 || pinA < 0 || pinB < 0 || pinC < 0) {
       DEBUGUM_PRINTLN(F("I2C and/or PCF8574 pins unused, disabling."));
@@ -521,8 +518,6 @@ void RotaryEncoderUIUsermod::setup()
 
   currentCCT = (approximateKelvinFromRGB(colPri) - 1900) >> 5;
 
-  if (!initDone) sortModesAndPalettes();
-
 #ifdef USERMOD_FOUR_LINE_DISPLAY
   // This Usermod uses FourLineDisplayUsermod for the best experience.
   // But it's optional. But you want it.
@@ -551,6 +546,13 @@ void RotaryEncoderUIUsermod::setup()
 void RotaryEncoderUIUsermod::loop()
 {
   if (!enabled) return;
+
+  if (!sorted) {
+    // wait untill all usermods adde their effects
+    sortModesAndPalettes();
+    sorted = true;
+  }
+
   unsigned long currentTime = millis(); // get the current elapsed time
   if (strip.isUpdating() && ((currentTime - loopTime) < ENCODER_MAX_DELAY_MS)) return;  // be nice, but not too nice
 
