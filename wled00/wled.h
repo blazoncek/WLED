@@ -378,7 +378,7 @@ WLED_GLOBAL bool gammaCorrectBri    _INIT(false); // use gamma correction on bri
 WLED_GLOBAL float gammaCorrectVal   _INIT(2.2f);  // gamma correction value
 WLED_GLOBAL uint32_t (*gamma32Func)(uint32_t) _INIT(nullGamma32);
 
-WLED_GLOBAL CRGBA colPri            _INIT_N(({ 255, 160, 0, 0 }));  // current RGB(W) primary color (always contains RGBW, not RGBA)
+WLED_GLOBAL CRGBA colPri            _INIT_N(({ 0, 0, 0, 0 }));      // current RGB(W) primary color (always contains RGBW, not RGBA)
 WLED_GLOBAL CRGBA colSec            _INIT_N(({ 0, 0, 0, 0 }));      // current RGB(W) secondary color (always contains RGBW, not RGBA)
 
 WLED_GLOBAL byte briMultiplier _INIT(100);          // % of brightness to set (to limit power, if you set it to 50 and set bri to 255, actual brightness will be 127)
