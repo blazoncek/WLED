@@ -384,6 +384,9 @@ uint8_t beatsin8_t(accum88 beats_per_minute, uint8_t lowest, uint8_t highest, ui
   return result;
 }
 
+/*
+ * inoise8_raw(x,y,z) can be approximated using ((int16_t)perlin8(x,y,z) - 127)
+
 /// Reads a single byte from the p array
 #define NOISE_P(x) pgm_read_byte_near(___p + x)
 
@@ -432,27 +435,6 @@ static int8_t grad8(uint8_t hash, int8_t x, int8_t y, int8_t z) {
   return 0; // Should never reach here
 }
 
-/*
-static int8_t lerp7by8(int8_t a, int8_t b, fract8 frac) {
-  // int8_t delta = b - a;
-  // int16_t prod = (uint16_t)delta * (uint16_t)frac;
-  // int8_t scaled = prod >> 8;
-  // int8_t result = a + scaled;
-  // return result;
-  int8_t result;
-  if( b > a) {
-    uint8_t delta = b - a;
-    uint8_t scaled = scale8(delta, frac);
-    result = a + scaled;
-  } else {
-    uint8_t delta = a - b;
-    uint8_t scaled = scale8(delta, frac);
-    result = a - scaled;
-  }
-  return result;
-}
-*/
-
 int8_t inoise8_raw(uint16_t x, uint16_t y, uint16_t z) {
   // Find the unit cube containing the point
   uint8_t X = x>>8;
@@ -490,3 +472,4 @@ int8_t inoise8_raw(uint16_t x, uint16_t y, uint16_t z) {
 
   return lerp7by8(Y1,Y2,w);
 }
+*/

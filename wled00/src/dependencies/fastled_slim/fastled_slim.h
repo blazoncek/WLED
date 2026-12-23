@@ -86,7 +86,7 @@ uint16_t beatsin88_t(accum88 beats_per_minute_88, uint16_t lowest = 0, uint16_t 
 uint16_t beatsin16_t(accum88 beats_per_minute, uint16_t lowest = 0, uint16_t highest = 65535, uint32_t timebase = 0, uint16_t phase_offset = 0);
 uint8_t beatsin8_t(accum88 beats_per_minute, uint8_t lowest = 0, uint8_t highest = 255, uint32_t timebase = 0, uint8_t phase_offset = 0);
 
-int8_t inoise8_raw(uint16_t x, uint16_t y, uint16_t z);
+//int8_t inoise8_raw(uint16_t x, uint16_t y, uint16_t z);
 
 // templated 1:1 copy of FastLED's nblendPaletteTowardPalette
 // very slow for large palettes (CRGBPalette256)

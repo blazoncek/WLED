@@ -5517,11 +5517,13 @@ uint16_t mode_2DSunradiation(void) {                   // By: ldirko https://edi
   uint8_t someVal = SEGMENT.speed/4;             // Was 25.
   for (int j = 0; j < (rows + 2); j++) {
     for (int i = 0; i < (cols + 2); i++) {
-      int8_t col = inoise8_raw(i * someVal, j * someVal, t) / downscale;
+      int8_t col = ((int16_t)perlin8(i * someVal, j * someVal, t) - 127) / downscale;
       bump[index++] = col;
     }
   }
 
+  CRGBA c;
+  uint8_t o = SEGMENT.hasWhite() ? 0 : 255;
   int yindex = cols + 3;
   int vly = -(rows / 2 + 1);
   for (int y = 0; y < rows; y++) {
@@ -5536,15 +5538,17 @@ uint16_t mode_2DSunradiation(void) {                   // By: ldirko https://edi
       int temp = difx * difx + dify * dify;
       int col = 255 - temp / magnify; //8 its a size of effect
       if (col < 0) col = 0;
-      //SEGMENT.setPixelColorXY(x, y, CRGBA(ColorFromPalette(SEGPALETTE, col / (3.0f-(float)(SEGMENT.intensity)/128.f))).setOpacity(o));
-      SEGMENT.setPixelColorXY(x, y, SEGMENT.color_from_palette(col / (3.0f-(float)(SEGMENT.intensity)/128.f), false, PALETTE_FIXED, 255));
+      index = (col * 128) / (384 - SEGMENT.intensity);
+      if (SEGMENT.palette) c = SEGMENT.color_from_palette(index, false, PALETTE_FIXED, 0);
+      else                 c = CRGBA(HeatColor(index)).setOpacity(o);
+      SEGMENT.setPixelColorXY(x, y, c);
     }
     yindex += (cols + 2);
   }
 
   return FRAMETIME;
 } // mode_2DSunradiation()
-static const char _data_FX_MODE_2DSUNRADIATION[] PROGMEM = "Sun Radiation@Variance,Brightness;;!;2;pal=35";
+static const char _data_FX_MODE_2DSUNRADIATION[] PROGMEM = "Sun Radiation@Variance,Brightness;;!;2;pal=0";
 
 
 /////////////////////////
