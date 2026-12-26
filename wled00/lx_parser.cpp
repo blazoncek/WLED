@@ -16,13 +16,13 @@ bool parseLx(int lxValue, CRGBA &rgbw)
   if (lxValue < 200000000) {
     // Loxone RGB
     ok = true;
-    lxRed = round((lxValue % 1000) * 2.55f);
-    lxGreen = round(((lxValue / 1000) % 1000) * 2.55f);
-    lxBlue = round(((lxValue / 1000000) % 1000) * 2.55f);
+    lxRed = roundf((lxValue % 1000) * 2.55f);
+    lxGreen = roundf(((lxValue / 1000) % 1000) * 2.55f);
+    lxBlue = roundf(((lxValue / 1000000) % 1000) * 2.55f);
   } else if ((lxValue >= 200000000) && (lxValue <= 201006500)) {
     // Loxone Lumitech
     ok = true;
-    float tmpBri = floor((lxValue - 200000000) / 10000); ;
+    float tmpBri = floorf((lxValue - 200000000) / 10000); ;
     uint16_t ct = (lxValue - 200000000) - (((uint8_t)tmpBri) * 10000);
 
     tmpBri *= 2.55f;
