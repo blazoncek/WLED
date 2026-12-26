@@ -6486,7 +6486,7 @@ uint16_t mode_2Doctopus() {
 
   const int cols = SEG_W;
   const int rows = SEG_H;
-  const unsigned mapp = 180 / MAX(cols,rows);
+  const unsigned mapp = 32400 / (std::max(cols,rows)*std::max(cols,rows));
   int C_X;
   int C_Y;
 
@@ -6501,15 +6501,18 @@ uint16_t mode_2Doctopus() {
     C_Y = (rows / 2) + ((SEGMENT.custom2 - 128)*rows)/255;
 
   SEGENV.step += SEGMENT.speed / 32 + 1;  // 1-4 range
+  uint32_t halfStep = SEGENV.step >> 1;
   for (int x = 0; x < cols; x++) {
     for (int y = 0; y < rows; y++) {
       const int dx = (x - C_X);
       const int dy = (y - C_Y);
-      uint8_t angle  = int(40.7436f * atan2_t(dy, dx)); // avoid 128*atan2()/PI
-      uint8_t radius = sqrtf(dx * dx + dy * dy) * mapp; // thanks Sutaburosu
-      unsigned intensity = sin8_t(sin8_t((angle * 4 - radius) / 4 + SEGENV.step/2) + radius - SEGENV.step + angle * (SEGMENT.custom3/4+1));
+      //const uint8_t angle  = int(40.7436f * atan2_t(dy, dx)); // avoid 128*atan2()/PI
+      const uint8_t angle  = (atan2_16(dy, dx) + 128u) >> 8;
+      const uint8_t radius = sqrt32_bw((dx * dx + dy * dy) * mapp);
+      const uint8_t hue = halfStep - radius;
+      unsigned intensity = sin8_t(sin8_t((angle * 4 - radius) / 4 + halfStep) + radius - SEGENV.step + angle * (SEGMENT.custom3/4+1));
       intensity = map((intensity*intensity) & 0xFFFF, 0, 65535, 0, 255); // add a bit of non-linearity for cleaner display
-      SEGMENT.setPixelColorXY(x, y, SEGMENT.color_from_palette(SEGENV.step / 2 - radius, false, true, 255, intensity));
+      SEGMENT.setPixelColorXY(x, y, SEGMENT.color_from_palette(hue, false, PALETTE_FIXED, 255, intensity));
     }
   }
   return FRAMETIME;
