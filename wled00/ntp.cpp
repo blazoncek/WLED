@@ -606,7 +606,7 @@ void checkTimers() {
 }
 
 #define ZENITH -0.83f
-// get sunrise (or sunset) time (in minutes) for a given day at a given geo location. Returns >= INT16_MAX in case of "no sunset"
+// get sunrise (or sunset) time in signed minutes relative to 00:00 UTC on (year, month, day); preserves +/-1 UTC day offset for DST accuracy. Returns INT16_MAX if sun never rises/sets.
 static int getSunriseUTC(int year, int month, int day, float lat, float lon, bool sunset=false) {
   //1. first calculate the day of the year
   float N1 = 275 * month / 9;
@@ -616,46 +616,54 @@ static int getSunriseUTC(int year, int month, int day, float lat, float lon, boo
 
   //2. convert the longitude to hour value and calculate an approximate time
   float lngHour = lon / 15.0f;
-  float t = N + (((sunset ? 18 : 6) - lngHour) / 24);
+  float t = N + (((sunset ? 18 : 6) - lngHour) / 24.0f);
 
   //3. calculate the Sun's mean anomaly
   float M = (0.9856f * t) - 3.289f;
 
   //4. calculate the Sun's true longitude
-  float L = fmod_t(M + (1.916f * sin_t(DEG_TO_RAD*M)) + (0.02f * sin_t(2*DEG_TO_RAD*M)) + 282.634f, 360.0f);
+  float L = fmod_t(M + (1.916f * sin_t((float)DEG_TO_RAD * M)) + (0.02f * sin_t(2.0f * (float)DEG_TO_RAD * M)) + 282.634f, 360.0f);
+  float Lrad = (float)DEG_TO_RAD * L;
+  float sinL = sin_t(Lrad);
+  float cosL = cos_t(Lrad);
 
-  //5a. calculate the Sun's right ascension
-  float RA = fmod_t(RAD_TO_DEG*atan_t(0.91764f * tan_t(DEG_TO_RAD*L)), 360.0f);
-
-  //5b. right ascension value needs to be in the same quadrant as L
-  float Lquadrant  = floor_t( L/90) * 90;
-  float RAquadrant = floor_t(RA/90) * 90;
-  RA = RA + (Lquadrant - RAquadrant);
+  //5a-5b. calculate the Sun's right ascension in the same quadrant as L (avoids tan_t pole & quadrant jump near 90/270 deg)
+  float y = 0.91764f * sinL;
+  float RA;
+  if (fabsf(cosL) >= fabsf(y)) {
+    RA = (float)RAD_TO_DEG * atan_t(y / cosL);
+    if (cosL < 0.0f) RA += 180.0f;
+    else if (RA < 0.0f) RA += 360.0f;
+  } else {
+    RA = (y >= 0.0f ? 90.0f : 270.0f) - (float)RAD_TO_DEG * atan_t(cosL / y);
+  }
 
   //5c. right ascension value needs to be converted into hours
   RA /= 15.0f;
 
   //6. calculate the Sun's declination
-  float sinDec = 0.39782f * sin_t(DEG_TO_RAD*L);
-  float cosDec = cos_t(asin_t(sinDec));
+  float sinDec = 0.39782f * sinL;
+  float cosDec = sqrtf(1.0f - sinDec * sinDec);
 
   //7a. calculate the Sun's local hour angle
-  float cosH = (sin_t(DEG_TO_RAD*ZENITH) - (sinDec * sin_t(DEG_TO_RAD*lat))) / (cosDec * cos_t(DEG_TO_RAD*lat));
-  if ((cosH > 1.0f) && !sunset) return INT16_MAX;  // the sun never rises on this location (on the specified date)
-  if ((cosH < -1.0f) && sunset) return INT16_MAX;  // the sun never sets on this location (on the specified date)
+  float denom = cosDec * cos_t((float)DEG_TO_RAD * lat);
+  if (denom == 0.0f) return INT16_MAX; // poles (lat = +/-90)
+  float cosH = (sin_t((float)DEG_TO_RAD * ZENITH) - (sinDec * sin_t((float)DEG_TO_RAD * lat))) / denom;
+  if (!(cosH >= -1.0f && cosH <= 1.0f)) return INT16_MAX; // sun never rises (cosH > 1) or never sets (cosH < -1)
 
   //7b. finish calculating H and convert into hours
-  float H = sunset ? RAD_TO_DEG*acos_t(cosH) : 360 - RAD_TO_DEG*acos_t(cosH);
+  float H = sunset ? (float)RAD_TO_DEG * acos_t(cosH) : 360.0f - (float)RAD_TO_DEG * acos_t(cosH);
   H /= 15.0f;
 
-  //8. calculate local mean time of rising/setting
-  float T = H + RA - (0.06571f * t) - 6.622f;
+  //8. calculate local mean solar time of rising/setting wrapped to [0, 24) on target local date
+  float T = fmod_t(H + RA - (0.06571f * t) - 6.622f, 24.0f);
+  if (T < 0.0f) T += 24.0f;
 
-  //9. adjust back to UTC
-  float UT = fmod_t(T - lngHour, 24.0f);
+  //9. adjust to UTC hours relative to 00:00 UTC on (year, month, day) without wrapping by 24h (keeps true UTC date for DST)
+  float UT = T - lngHour;
 
-  // return in minutes from midnight
-	return UT*60;
+  // return signed minutes from 00:00 UTC on (year, month, day) (range [-720, +2160])
+  return lroundf(UT * 60.0f);
 }
 
 // these are in UTC
@@ -664,23 +672,13 @@ static int8_t sunriseMinute = -1;
 static int8_t sunsetHour = -1;
 static int8_t sunsetMinute = -1;
 
-#define SUNSET_MAX (24*60) // 1day = max expected absolute value for sun offset in minutes
 // calculate sunrise and sunset (if longitude and latitude are set)
 void calculateSunriseAndSunset() {
   if ((int)(longitude*10.0f) || (int)(latitude*10.0f)) {
-    // Due to limited accuracy, its possible to get a bad sunrise/sunset displayed as "00:00" (see issue #3601)
-    // So in case of invalid result, we try to use the sunset/sunrise of previous day. Max 3 days back, this worked well in all cases I tried.
-    // When latitude = 66,6 (N or S), the functions sometimes returns 2147483647, so this "unexpected large" is another condition for retry
-    int minUTC = 0;
-    int retryCount = 0;
-    do {
-      time_t theDay = localTime - retryCount * 86400; // one day back = 86400 seconds
-      minUTC = getSunriseUTC(year(theDay), month(theDay), day(theDay), latitude, longitude, false);
-      retryCount ++;
-    } while ((abs(minUTC) > SUNSET_MAX)  && (retryCount <= 3));
-    DEBUG_PRINTF_P(PSTR("* sunrise (minutes from UTC) = %d\n"), minUTC);
 
-    if (abs(minUTC) <= SUNSET_MAX) {
+    int minUTC = getSunriseUTC(year(localTime), month(localTime), day(localTime), latitude, longitude, false);
+    DEBUG_PRINTF_P(PSTR("* sunrise (minutes from UTC) = %d\n"), minUTC);
+    if (minUTC != INT16_MAX) {
       // there is a sunrise
       if (minUTC < 0) minUTC += 24*60; // add a day if negative
       sunriseHour = minUTC / 60;
@@ -691,15 +689,9 @@ void calculateSunriseAndSunset() {
       sunriseMinute = -1;
     }
 
-    retryCount = 0;
-    do {
-      time_t theDay = localTime - retryCount * 86400; // one day back = 86400 seconds
-      minUTC = getSunriseUTC(year(theDay), month(theDay), day(theDay), latitude, longitude, true);
-      retryCount ++;
-    } while ((abs(minUTC) > SUNSET_MAX)  && (retryCount <= 3));
+    minUTC = getSunriseUTC(year(localTime), month(localTime), day(localTime), latitude, longitude, true);
     DEBUG_PRINTF_P(PSTR("* sunset  (minutes from UTC) = %d\n"), minUTC);
-
-    if (abs(minUTC) <= SUNSET_MAX) {
+    if (minUTC != INT16_MAX) {
       // there is a sunset
       if (minUTC < 0) minUTC += 24*60; // add a day if negative
       sunsetHour = minUTC / 60;
