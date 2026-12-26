@@ -890,16 +890,17 @@ class Segment {
   friend class ParticleSystem2D;
 };
 
+typedef uint16_t (* const mode_ptr)(); // pointer to mode function
+typedef struct ModeData {
+  uint8_t     _id;          // mode (effect) id
+  // 3 bytes of padding here
+  mode_ptr    _fcn;         // mode (effect) function
+  const char * const _data; // mode (effect) name and its UI control data
+} mode_data_t;
+
 // main "strip" class (108 bytes)
 class WS2812FX {
-  typedef uint16_t (*mode_ptr)(); // pointer to mode function
   typedef void (*show_callback)(); // pre show callback
-  typedef struct ModeData {
-    uint8_t     _id;   // mode (effect) id
-    mode_ptr    _fcn;  // mode (effect) function
-    const char *_data; // mode (effect) name and its UI control data
-    ModeData(uint8_t id, uint16_t (*fcn)(void), const char *data) : _id(id), _fcn(fcn), _data(data) {}
-  } mode_data_t;
 
   public:
 
@@ -935,23 +936,19 @@ class WS2812FX {
       //_hasCCT(false),
       _segment_index(0),
       _mainSegment(0),
-      _modeCount(MODE_COUNT),
+      _modeCount(1),
       _callback(nullptr),
       customMappingTable(nullptr),
       customMappingSize(0),
       _lastShow(0)
     {
-      _mode.reserve(_modeCount);     // allocate memory to prevent initial fragmentation (does not increase size())
-      _modeData.reserve(_modeCount); // allocate memory to prevent initial fragmentation (does not increase size())
-      if (_mode.capacity() <= 1 || _modeData.capacity() <= 1) _modeCount = 1; // memory allocation failed only show Solid
-      else setupEffectData();
+      setupEffectData();
     }
 
     ~WS2812FX() {
       d_free(_pixels);
       d_free(customMappingTable);
       _mode.clear();
-      _modeData.clear();
       _segments.clear();
 #ifndef WLED_DISABLE_2D
       panel.clear();
@@ -1037,7 +1034,7 @@ class WS2812FX {
     inline uint8_t getCurrSegmentId() const { return _segment_index; }    // returns current segment index (only valid while strip.isServicing())
     inline uint8_t getMainSegmentId() const { return _mainSegment; }      // returns main segment index
     inline uint8_t getTargetFps() const     { return _targetFps; }        // returns rough FPS value for last 2s interval
-    inline uint8_t getModeCount() const     { return _modeCount; }        // returns number of registered modes/effects
+    inline uint8_t getModeCount() const     { return _modeCount + 1; }    // returns number of registered modes/effects (0 based; there is always Solid)
 
     uint16_t getLengthPhysical() const;
     uint16_t getLengthTotal() const;                                      // will include virtual/nonexistent pixels in matrix
@@ -1054,8 +1051,8 @@ class WS2812FX {
     inline uint32_t getRawPixelColor(uint16_t n) const  { return (n < getLengthTotal()) ? _pixels[n] : 0; } // returns color of virtual pixel n
     inline uint32_t getLastShow() const                 { return _lastShow; }             // returns millis() timestamp of last strip.show() call
 
-    const char *getModeData(unsigned id = 0) const  { return (id && id < _modeCount) ? _modeData[id] : PSTR("Solid"); }
-    inline const char **getModeDataSrc()            { return &(_modeData[0]); }           // vectors use arrays for underlying data
+    mode_ptr    getMode(uint8_t id) const;                                // returns effect function
+    const char *getModeData(uint8_t id) const;                            // returns effect metadata
 
     Segment&        getSegment(unsigned id);
     inline Segment& getFirstSelectedSeg() { return _segments[getFirstSelectedSegId()]; }  // returns reference to first segment that is "selected"
@@ -1140,9 +1137,8 @@ class WS2812FX {
     uint8_t _segment_index;
     uint8_t _mainSegment;
 
-    uint8_t                  _modeCount;
-    std::vector<mode_ptr>    _mode;     // SRAM footprint: 4 bytes per element
-    std::vector<const char*> _modeData; // mode (effect) name and its slider control data array
+    uint8_t                  _modeCount;// highest effect ID
+    std::vector<mode_data_t> _mode;     // custom effects; SRAM footprint: 12 bytes per element
 
     show_callback _callback;
 

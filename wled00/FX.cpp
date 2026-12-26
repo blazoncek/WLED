@@ -9281,212 +9281,222 @@ static const char _data_FX_MODE_PS1DSPRINGY[] PROGMEM = "PS Springy@Stiffness,Da
 
 //////////////////////////////////////////////////////////////////////////////////////////
 // mode data
-static const char _data_RESERVED[] PROGMEM = "RSVD";
+static uint8_t _index[256]; // effect index to _fixedModes
+constexpr static mode_data_t _fixedModes[] PROGMEM = {
+  { FX_MODE_STATIC, &mode_static, _data_FX_MODE_STATIC }
+, { FX_MODE_BLINK, &mode_blink, _data_FX_MODE_BLINK }
+, { FX_MODE_BREATH, &mode_breath, _data_FX_MODE_BREATH }
+, { FX_MODE_COLOR_WIPE, &mode_color_wipe, _data_FX_MODE_COLOR_WIPE }
+, { FX_MODE_RANDOM_COLOR, &mode_random_color, _data_FX_MODE_RANDOM_COLOR }
+, { FX_MODE_XMASTWINKLE, &mode_XmasTwinkle, _data_FX_MODE_XMASTWINKLE }
+, { FX_MODE_DYNAMIC, &mode_dynamic, _data_FX_MODE_DYNAMIC }
+, { FX_MODE_RAINBOW, &mode_rainbow, _data_FX_MODE_RAINBOW }
+, { FX_MODE_RAINBOW_CYCLE, &mode_rainbow_cycle, _data_FX_MODE_RAINBOW_CYCLE }
+, { FX_MODE_SCAN, &mode_scan, _data_FX_MODE_SCAN }
+, { FX_MODE_FADE, &mode_fade, _data_FX_MODE_FADE }
+, { FX_MODE_THEATER_CHASE, &mode_theater_chase, _data_FX_MODE_THEATER_CHASE }
+, { FX_MODE_RUNNING_LIGHTS, &mode_running_lights, _data_FX_MODE_RUNNING_LIGHTS }
+, { FX_MODE_TWINKLE, &mode_twinkle, _data_FX_MODE_TWINKLE }
+, { FX_MODE_DISSOLVE, &mode_dissolve, _data_FX_MODE_DISSOLVE }
+, { FX_MODE_SPARKLE, &mode_sparkle, _data_FX_MODE_SPARKLE }
+, { FX_MODE_FLASH_SPARKLE, &mode_flash_sparkle, _data_FX_MODE_FLASH_SPARKLE }
+, { FX_MODE_HYPER_SPARKLE, &mode_hyper_sparkle, _data_FX_MODE_HYPER_SPARKLE }
+, { FX_MODE_MULTI_STROBE, &mode_multi_strobe, _data_FX_MODE_MULTI_STROBE }
+, { FX_MODE_ANDROID, &mode_android, _data_FX_MODE_ANDROID }
+, { FX_MODE_CHASE, &mode_chase, _data_FX_MODE_CHASE }
+, { FX_MODE_CHASE_FLASH, &mode_chase_flash, _data_FX_MODE_CHASE_FLASH }
+, { FX_MODE_CHASE_FLASH_RANDOM, &mode_chase_flash_random, _data_FX_MODE_CHASE_FLASH_RANDOM }
+, { FX_MODE_COLORFUL, &mode_colorful, _data_FX_MODE_COLORFUL }
+, { FX_MODE_TRAFFIC_LIGHT, &mode_traffic_light, _data_FX_MODE_TRAFFIC_LIGHT }
+, { FX_MODE_AURORA, &mode_aurora, _data_FX_MODE_AURORA }
+, { FX_MODE_RUNNING_RANDOM, &mode_running_random, _data_FX_MODE_RUNNING_RANDOM }
+, { FX_MODE_LARSON_SCANNER, &mode_larson_scanner, _data_FX_MODE_LARSON_SCANNER }
+, { FX_MODE_COMET, &mode_comet, _data_FX_MODE_COMET }
+, { FX_MODE_FIREWORKS, &mode_fireworks, _data_FX_MODE_FIREWORKS }
+, { FX_MODE_RAIN, &mode_rain, _data_FX_MODE_RAIN }
+, { FX_MODE_TETRIX, &mode_tetrix, _data_FX_MODE_TETRIX }
+, { FX_MODE_FIRE_FLICKER, &mode_fire_flicker, _data_FX_MODE_FIRE_FLICKER }
+, { FX_MODE_GRADIENT, &mode_gradient, _data_FX_MODE_GRADIENT }
+, { FX_MODE_ROLLINGBALLS, &rolling_balls, _data_FX_MODE_ROLLINGBALLS }
+, { FX_MODE_FAIRY, &mode_fairy, _data_FX_MODE_FAIRY }
+, { FX_MODE_TWO_DOTS, &mode_two_dots, _data_FX_MODE_TWO_DOTS }
+, { FX_MODE_FAIRYTWINKLE, &mode_fairytwinkle, _data_FX_MODE_FAIRYTWINKLE }
+#ifdef WLED_ENABLE_GIF
+, { FX_MODE_IMAGE, &mode_image, _data_FX_MODE_IMAGE }
+#endif
+, { FX_MODE_TRICOLOR_CHASE, &mode_tricolor_chase, _data_FX_MODE_TRICOLOR_CHASE }
+, { FX_MODE_TRICOLOR_WIPE, &mode_tricolor_wipe, _data_FX_MODE_TRICOLOR_WIPE }
+, { FX_MODE_TRICOLOR_FADE, &mode_tricolor_fade, _data_FX_MODE_TRICOLOR_FADE }
+, { FX_MODE_LIGHTNING, &mode_lightning, _data_FX_MODE_LIGHTNING }
+, { FX_MODE_ICU, &mode_icu, _data_FX_MODE_ICU }
+, { FX_MODE_MULTI_COMET, &mode_multi_comet, _data_FX_MODE_MULTI_COMET }
+, { FX_MODE_RANDOM_CHASE, &mode_random_chase, _data_FX_MODE_RANDOM_CHASE }
+, { FX_MODE_OSCILLATE, &mode_oscillate, _data_FX_MODE_OSCILLATE }
+, { FX_MODE_PRIDE_2015, &mode_pride_2015, _data_FX_MODE_PRIDE_2015 }
+, { FX_MODE_JUGGLE, &mode_juggle, _data_FX_MODE_JUGGLE }
+, { FX_MODE_PALETTE, &mode_palette, _data_FX_MODE_PALETTE }
+, { FX_MODE_FIRE_2012, &mode_fire_2012, _data_FX_MODE_FIRE_2012 }
+, { FX_MODE_COLORWAVES, &mode_colorwaves, _data_FX_MODE_COLORWAVES }
+, { FX_MODE_BPM, &mode_bpm, _data_FX_MODE_BPM }
+, { FX_MODE_FILLNOISE8, &mode_fillnoise8, _data_FX_MODE_FILLNOISE8 }
+, { FX_MODE_NOISE16_1, &mode_noise16_1, _data_FX_MODE_NOISE16_1 }
+, { FX_MODE_NOISE16_2, &mode_noise16_2, _data_FX_MODE_NOISE16_2 }
+, { FX_MODE_NOISE16_3, &mode_noise16_3, _data_FX_MODE_NOISE16_3 }
+, { FX_MODE_NOISE16_4, &mode_noise16_4, _data_FX_MODE_NOISE16_4 }
+, { FX_MODE_COLORTWINKLE, &mode_colortwinkle, _data_FX_MODE_COLORTWINKLE }
+, { FX_MODE_LAKE, &mode_lake, _data_FX_MODE_LAKE }
+, { FX_MODE_METEOR, &mode_meteor, _data_FX_MODE_METEOR }
+, { FX_MODE_RAILWAY, &mode_railway, _data_FX_MODE_RAILWAY }
+, { FX_MODE_RIPPLE, &mode_ripple, _data_FX_MODE_RIPPLE }
+, { FX_MODE_TWINKLEFOX, &mode_twinklefox, _data_FX_MODE_TWINKLEFOX }
+, { FX_MODE_HALLOWEEN_EYES, &mode_halloween_eyes, _data_FX_MODE_HALLOWEEN_EYES }
+, { FX_MODE_STATIC_PATTERN, &mode_static_pattern, _data_FX_MODE_STATIC_PATTERN }
+, { FX_MODE_TRI_STATIC_PATTERN, &mode_tri_static_pattern, _data_FX_MODE_TRI_STATIC_PATTERN }
+, { FX_MODE_SPOTS, &mode_spots, _data_FX_MODE_SPOTS }
+, { FX_MODE_GLITTER, &mode_glitter, _data_FX_MODE_GLITTER }
+, { FX_MODE_CANDLE, &mode_candle, _data_FX_MODE_CANDLE }
+, { FX_MODE_STARBURST, &mode_starburst, _data_FX_MODE_STARBURST }
+, { FX_MODE_EXPLODING_FIREWORKS, &mode_exploding_fireworks, _data_FX_MODE_EXPLODING_FIREWORKS }
+, { FX_MODE_BOUNCINGBALLS, &mode_bouncing_balls, _data_FX_MODE_BOUNCINGBALLS }
+, { FX_MODE_SINELON, &mode_sinelon, _data_FX_MODE_SINELON }
+, { FX_MODE_POPCORN, &mode_popcorn, _data_FX_MODE_POPCORN }
+, { FX_MODE_DRIP, &mode_drip, _data_FX_MODE_DRIP }
+, { FX_MODE_PLASMA, &mode_plasma, _data_FX_MODE_PLASMA }
+, { FX_MODE_PERCENT, &mode_percent, _data_FX_MODE_PERCENT }
+, { FX_MODE_HEARTBEAT, &mode_heartbeat, _data_FX_MODE_HEARTBEAT }
+, { FX_MODE_PACIFICA, &mode_pacifica, _data_FX_MODE_PACIFICA }
+, { FX_MODE_SUNRISE, &mode_sunrise, _data_FX_MODE_SUNRISE }
+, { FX_MODE_PHASED, &mode_phased, _data_FX_MODE_PHASED }
+, { FX_MODE_TWINKLEUP, &mode_twinkleup, _data_FX_MODE_TWINKLEUP }
+, { FX_MODE_NOISEPAL, &mode_noisepal, _data_FX_MODE_NOISEPAL }
+, { FX_MODE_SINEWAVE, &mode_sinewave, _data_FX_MODE_SINEWAVE }
+, { FX_MODE_FLOW, &mode_flow, _data_FX_MODE_FLOW }
+, { FX_MODE_CHUNCHUN, &mode_chunchun, _data_FX_MODE_CHUNCHUN }
+, { FX_MODE_DANCING_SHADOWS, &mode_dancing_shadows, _data_FX_MODE_DANCING_SHADOWS }
+, { FX_MODE_WASHING_MACHINE, &mode_washing_machine, _data_FX_MODE_WASHING_MACHINE }
+, { FX_MODE_BLENDS, &mode_blends, _data_FX_MODE_BLENDS }
+, { FX_MODE_TV_SIMULATOR, &mode_tv_simulator, _data_FX_MODE_TV_SIMULATOR }
+, { FX_MODE_PERLINMOVE, &mode_perlinmove, _data_FX_MODE_PERLINMOVE }
+, { FX_MODE_FLOWSTRIPE, &mode_FlowStripe, _data_FX_MODE_FLOWSTRIPE }
+, { FX_MODE_WAVESINS, &mode_wavesins, _data_FX_MODE_WAVESINS }
+, { FX_MODE_SHIMMER, &mode_shimmer, _data_FX_MODE_SHIMMER }
+#ifndef WLED_DISABLE_2D
+, { FX_MODE_2DTWINKLES, &mode_2Dtwinkles, _data_FX_MODE_2DTWINKLES }
+, { FX_MODE_2DFLOW, &mode_2Dflow, _data_FX_MODE_2DFLOW }
+, { FX_MODE_2DPLASMAROTOZOOM, &mode_2Dplasmarotozoom, _data_FX_MODE_2DPLASMAROTOZOOM }
+, { FX_MODE_2DSPACESHIPS, &mode_2Dspaceships, _data_FX_MODE_2DSPACESHIPS }
+, { FX_MODE_2DCRAZYBEES, &mode_2Dcrazybees, _data_FX_MODE_2DCRAZYBEES }
+  #if !defined(WLED_PS_REPLACE_FX) || defined(WLED_DISABLE_PARTICLESYSTEM2D)
+, { FX_MODE_2DGHOSTRIDER, &mode_2Dghostrider, _data_FX_MODE_2DGHOSTRIDER }
+, { FX_MODE_2DBLOBS, &mode_2Dfloatingblobs, _data_FX_MODE_2DBLOBS }
+  #endif
+, { FX_MODE_2DSCROLLTEXT, &mode_2Dscrollingtext, _data_FX_MODE_2DSCROLLTEXT }
+, { FX_MODE_2DDRIFTROSE, &mode_2Ddriftrose, _data_FX_MODE_2DDRIFTROSE }
+, { FX_MODE_2DDISTORTIONWAVES, &mode_2Ddistortionwaves, _data_FX_MODE_2DDISTORTIONWAVES }
+, { FX_MODE_2DANALOGCLOCK, &mode_2DAnalogClock, _data_FX_MODE_2DANALOGCLOCK }
+, { FX_MODE_2DNOISE, &mode_2Dnoise, _data_FX_MODE_2DNOISE }
+, { FX_MODE_2DFIRENOISE, &mode_2Dfirenoise, _data_FX_MODE_2DFIRENOISE }
+, { FX_MODE_2DSQUAREDSWIRL, &mode_2Dsquaredswirl, _data_FX_MODE_2DSQUAREDSWIRL }
+, { FX_MODE_2DDNA, &mode_2Ddna, _data_FX_MODE_2DDNA }
+, { FX_MODE_2DMATRIX, &mode_2Dmatrix, _data_FX_MODE_2DMATRIX }
+, { FX_MODE_2DMETABALLS, &mode_2Dmetaballs, _data_FX_MODE_2DMETABALLS }
+, { FX_MODE_2DPULSER, &mode_2DPulser, _data_FX_MODE_2DPULSER }
+, { FX_MODE_2DDRIFT, &mode_2DDrift, _data_FX_MODE_2DDRIFT }
+, { FX_MODE_2DSUNRADIATION, &mode_2DSunradiation, _data_FX_MODE_2DSUNRADIATION }
+, { FX_MODE_2DCOLOREDBURSTS, &mode_2DColoredBursts, _data_FX_MODE_2DCOLOREDBURSTS }
+, { FX_MODE_2DJULIA, &mode_2DJulia, _data_FX_MODE_2DJULIA }
+, { FX_MODE_2DGAMEOFLIFE, &mode_2Dgameoflife, _data_FX_MODE_2DGAMEOFLIFE }
+, { FX_MODE_2DTARTAN, &mode_2Dtartan, _data_FX_MODE_2DTARTAN }
+, { FX_MODE_2DPOLARLIGHTS, &mode_2DPolarLights, _data_FX_MODE_2DPOLARLIGHTS }
+, { FX_MODE_2DLISSAJOUS, &mode_2DLissajous, _data_FX_MODE_2DLISSAJOUS }
+, { FX_MODE_2DFRIZZLES, &mode_2DFrizzles, _data_FX_MODE_2DFRIZZLES }
+, { FX_MODE_2DPLASMABALL, &mode_2DPlasmaball, _data_FX_MODE_2DPLASMABALL }
+, { FX_MODE_2DHIPHOTIC, &mode_2DHiphotic, _data_FX_MODE_2DHIPHOTIC }
+, { FX_MODE_2DSINDOTS, &mode_2DSindots, _data_FX_MODE_2DSINDOTS }
+, { FX_MODE_2DDNASPIRAL, &mode_2DDNASpiral, _data_FX_MODE_2DDNASPIRAL }
+, { FX_MODE_2DBLACKHOLE, &mode_2DBlackHole, _data_FX_MODE_2DBLACKHOLE }
+, { FX_MODE_2DSOAP, &mode_2Dsoap, _data_FX_MODE_2DSOAP }
+, { FX_MODE_2DOCTOPUS, &mode_2Doctopus, _data_FX_MODE_2DOCTOPUS }
+, { FX_MODE_2DWAVINGCELL, &mode_2Dwavingcell, _data_FX_MODE_2DWAVINGCELL }
+, { FX_MODE_2DPERLINSCAPE, &mode_2D_perlinscape, _data_FX_MODE_2DPERLINSCAPE }
+  #ifndef WLED_DISABLE_PARTICLESYSTEM2D
+, { FX_MODE_PARTICLEVOLCANO, &mode_particlevolcano, _data_FX_MODE_PARTICLEVOLCANO }
+, { FX_MODE_PARTICLEFIREWORKS, &mode_particlefireworks, _data_FX_MODE_PARTICLEFIREWORKS }
+, { FX_MODE_PARTICLEVORTEX, &mode_particlevortex, _data_FX_MODE_PARTICLEVORTEX }
+, { FX_MODE_PARTICLEPERLIN, &mode_particleperlin, _data_FX_MODE_PARTICLEPERLIN }
+, { FX_MODE_PARTICLEPIT, &mode_particlepit, _data_FX_MODE_PARTICLEPIT }
+, { FX_MODE_PARTICLEBOX, &mode_particlebox, _data_FX_MODE_PARTICLEBOX }
+, { FX_MODE_PARTICLEATTRACTOR, &mode_particleattractor, _data_FX_MODE_PARTICLEATTRACTOR }
+, { FX_MODE_PARTICLEIMPACT, &mode_particleimpact, _data_FX_MODE_PARTICLEIMPACT }
+, { FX_MODE_PARTICLEWATERFALL, &mode_particlewaterfall, _data_FX_MODE_PARTICLEWATERFALL }
+, { FX_MODE_PARTICLESPRAY, &mode_particlespray, _data_FX_MODE_PARTICLESPRAY }
+, { FX_MODE_PARTICLEGHOSTRIDER, &mode_particleghostrider, _data_FX_MODE_PARTICLEGHOSTRIDER }
+, { FX_MODE_PARTICLEBLOBS, &mode_particleblobs, _data_FX_MODE_PARTICLEBLOBS }
+, { FX_MODE_PARTICLEGALAXY, &mode_particlegalaxy, _data_FX_MODE_PARTICLEGALAXY }
+  #endif // WLED_DISABLE_PARTICLESYSTEM2D
+#endif // WLED_DISABLE_2D
+};
+
+mode_ptr WS2812FX::getMode(uint8_t id) const {
+  if (id < 255) {
+    if (_index[id] < 255) return _fixedModes[_index[id]]._fcn;
+    for (const auto &m : _mode) if (m._id == id) return m._fcn;
+  }
+  return _fixedModes[0]._fcn;   // return Solid instead
+}
+
+const char *WS2812FX::getModeData(uint8_t id) const {
+  if (id < 255) {
+    if (_index[id] < 255) return _fixedModes[_index[id]]._data;
+    for (const auto &m : _mode) if (m._id == id) return m._data;
+  }
+  return PSTR("RSVD");
+}
 
 // add (or replace reserved) effect mode and data into vector
 // use id==255 to find unallocated gaps (with "Reserved" data string)
 // if vector size() is smaller than id (single) data is appended at the end (regardless of id)
 // return the actual id used for the effect or 255 if the add failed.
 uint8_t WS2812FX::addEffect(uint8_t id, mode_ptr mode_fn, const char *mode_name) {
-  if (id == 255) { // find empty slot
-    for (size_t i=1; i<_mode.size(); i++) if (_modeData[i] == _data_RESERVED) { id = i; break; }
-  }
-  if (id < _mode.size()) {
-    if (_modeData[id] != _data_RESERVED) return 255; // do not overwrite an already added effect
-    _mode[id]     = mode_fn;
-    _modeData[id] = mode_name;
-    return id;
-  } else if(_mode.size() < 255) { // 255 is reserved for indicating the effect wasn't added
-    _mode.push_back(mode_fn);
-    _modeData.push_back(mode_name);
-    if (_modeCount < _mode.size()) _modeCount++;
-    return _mode.size() - 1;
+  DEBUGFX_PRINTF_P(PSTR("Adding effect: %d\n"), (int)id);
+  // all effect ids used
+  if (getModeCount() >= 254) return 255;
+
+  // find empty slot in static array and custom vector
+  bool customExists;
+  if (id == 255) {
+    id = 1; // never look into 1st entry (mode_static)
+    do {
+      customExists = false;
+      for (size_t i = id; i < 255; i++) if (_index[i] == 255) { id = i; break; }  // check static array
+      //for (size_t i = 0; i < countof(_fixedModes); i++) if (_fixedModes[i]._id == id) { id++; customExists = true; break; };
+      for (const auto& entry : _mode) if (entry._id == id) { id++; customExists = true; break; } // check vector
+    } while (customExists && id < 255);
+
+    // there are no empty slots
+    if (id == 255) return 255;
   } else {
-    return 255; // The vector is full so return 255
+    // we can't overwrite built-in mode
+    if (_index[id] != 255) return 255;
+    //for (size_t i = 0; i < countof(_fixedModes); i++) if (_fixedModes[i]._id == id) return 255;
+    // refuse to add duplicate effect id
+    for (const auto& entry : _mode) if (entry._id == id) return 255;
   }
+
+  _mode.push_back({id, mode_fn, mode_name});
+  if (id > _modeCount) _modeCount = id;
+  DEBUGFX_PRINTF_P(PSTR("Added custom FX: %d [count %d]\n"), (int)id, (int)_mode.size());
+
+  return id;
 }
 
 void WS2812FX::setupEffectData() {
-  // Solid must be first! (assuming vector is empty upon call to setup)
-  _mode.push_back(&mode_static);
-  _modeData.push_back(_data_FX_MODE_STATIC);
-  // fill reserved word in case there will be any gaps in the array
-  for (size_t i=1; i<_modeCount; i++) {
-    _mode.push_back(&mode_static);
-    _modeData.push_back(_data_RESERVED);
+  // build static effect index array
+  for (size_t i = 0; i < countof(_index); i++) _index[i] = 255; // fill invalid indexes
+  for (size_t i = 0; i < countof(_fixedModes); i++) {
+    _index[_fixedModes[i]._id] = i; // fill actual indexes
+    if (_fixedModes[i]._id > _modeCount) _modeCount = _fixedModes[i]._id;
   }
-  // now replace all pre-allocated effects
-  addEffect(FX_MODE_BLINK, &mode_blink, _data_FX_MODE_BLINK);
-  addEffect(FX_MODE_BREATH, &mode_breath, _data_FX_MODE_BREATH);
-  addEffect(FX_MODE_COLOR_WIPE, &mode_color_wipe, _data_FX_MODE_COLOR_WIPE);
-  addEffect(FX_MODE_RANDOM_COLOR, &mode_random_color, _data_FX_MODE_RANDOM_COLOR);
-  addEffect(FX_MODE_XMASTWINKLE, &mode_XmasTwinkle, _data_FX_MODE_XMASTWINKLE);
-  addEffect(FX_MODE_DYNAMIC, &mode_dynamic, _data_FX_MODE_DYNAMIC);
-  addEffect(FX_MODE_RAINBOW, &mode_rainbow, _data_FX_MODE_RAINBOW);
-  addEffect(FX_MODE_RAINBOW_CYCLE, &mode_rainbow_cycle, _data_FX_MODE_RAINBOW_CYCLE);
-  addEffect(FX_MODE_SCAN, &mode_scan, _data_FX_MODE_SCAN);
-  addEffect(FX_MODE_FADE, &mode_fade, _data_FX_MODE_FADE);
-  addEffect(FX_MODE_THEATER_CHASE, &mode_theater_chase, _data_FX_MODE_THEATER_CHASE);
-  addEffect(FX_MODE_RUNNING_LIGHTS, &mode_running_lights, _data_FX_MODE_RUNNING_LIGHTS);
-  addEffect(FX_MODE_TWINKLE, &mode_twinkle, _data_FX_MODE_TWINKLE);
-  addEffect(FX_MODE_DISSOLVE, &mode_dissolve, _data_FX_MODE_DISSOLVE);
-  addEffect(FX_MODE_SPARKLE, &mode_sparkle, _data_FX_MODE_SPARKLE);
-  addEffect(FX_MODE_FLASH_SPARKLE, &mode_flash_sparkle, _data_FX_MODE_FLASH_SPARKLE);
-  addEffect(FX_MODE_HYPER_SPARKLE, &mode_hyper_sparkle, _data_FX_MODE_HYPER_SPARKLE);
-  addEffect(FX_MODE_MULTI_STROBE, &mode_multi_strobe, _data_FX_MODE_MULTI_STROBE);
-  addEffect(FX_MODE_ANDROID, &mode_android, _data_FX_MODE_ANDROID);
-  //#if !defined(WLED_PS_REPLACE_FX) || defined(WLED_DISABLE_PARTICLESYSTEM1D)
-  addEffect(FX_MODE_CHASE, &mode_chase, _data_FX_MODE_CHASE);
-  //#endif
-  addEffect(FX_MODE_CHASE_FLASH, &mode_chase_flash, _data_FX_MODE_CHASE_FLASH);
-  addEffect(FX_MODE_CHASE_FLASH_RANDOM, &mode_chase_flash_random, _data_FX_MODE_CHASE_FLASH_RANDOM);
-  addEffect(FX_MODE_COLORFUL, &mode_colorful, _data_FX_MODE_COLORFUL);
-  addEffect(FX_MODE_TRAFFIC_LIGHT, &mode_traffic_light, _data_FX_MODE_TRAFFIC_LIGHT);
-  addEffect(FX_MODE_AURORA, &mode_aurora, _data_FX_MODE_AURORA);
-  addEffect(FX_MODE_RUNNING_RANDOM, &mode_running_random, _data_FX_MODE_RUNNING_RANDOM);
-  addEffect(FX_MODE_LARSON_SCANNER, &mode_larson_scanner, _data_FX_MODE_LARSON_SCANNER);
-  addEffect(FX_MODE_COMET, &mode_comet, _data_FX_MODE_COMET);
-  addEffect(FX_MODE_FIREWORKS, &mode_fireworks, _data_FX_MODE_FIREWORKS);
-  addEffect(FX_MODE_RAIN, &mode_rain, _data_FX_MODE_RAIN);
-  addEffect(FX_MODE_TETRIX, &mode_tetrix, _data_FX_MODE_TETRIX);
-  addEffect(FX_MODE_FIRE_FLICKER, &mode_fire_flicker, _data_FX_MODE_FIRE_FLICKER);
-  addEffect(FX_MODE_GRADIENT, &mode_gradient, _data_FX_MODE_GRADIENT);
-  addEffect(FX_MODE_ROLLINGBALLS, &rolling_balls, _data_FX_MODE_ROLLINGBALLS);
-  addEffect(FX_MODE_FAIRY, &mode_fairy, _data_FX_MODE_FAIRY);
-  addEffect(FX_MODE_TWO_DOTS, &mode_two_dots, _data_FX_MODE_TWO_DOTS);
-  addEffect(FX_MODE_FAIRYTWINKLE, &mode_fairytwinkle, _data_FX_MODE_FAIRYTWINKLE);
-  #ifdef WLED_ENABLE_GIF
-  addEffect(FX_MODE_IMAGE, &mode_image, _data_FX_MODE_IMAGE);
-  #endif
-  addEffect(FX_MODE_TRICOLOR_CHASE, &mode_tricolor_chase, _data_FX_MODE_TRICOLOR_CHASE);
-  addEffect(FX_MODE_TRICOLOR_WIPE, &mode_tricolor_wipe, _data_FX_MODE_TRICOLOR_WIPE);
-  addEffect(FX_MODE_TRICOLOR_FADE, &mode_tricolor_fade, _data_FX_MODE_TRICOLOR_FADE);
-  addEffect(FX_MODE_LIGHTNING, &mode_lightning, _data_FX_MODE_LIGHTNING);
-  addEffect(FX_MODE_ICU, &mode_icu, _data_FX_MODE_ICU);
-  addEffect(FX_MODE_MULTI_COMET, &mode_multi_comet, _data_FX_MODE_MULTI_COMET);
-  addEffect(FX_MODE_RANDOM_CHASE, &mode_random_chase, _data_FX_MODE_RANDOM_CHASE);
-  addEffect(FX_MODE_OSCILLATE, &mode_oscillate, _data_FX_MODE_OSCILLATE);
-  addEffect(FX_MODE_PRIDE_2015, &mode_pride_2015, _data_FX_MODE_PRIDE_2015);
-  addEffect(FX_MODE_JUGGLE, &mode_juggle, _data_FX_MODE_JUGGLE);
-  addEffect(FX_MODE_PALETTE, &mode_palette, _data_FX_MODE_PALETTE);
-  addEffect(FX_MODE_FIRE_2012, &mode_fire_2012, _data_FX_MODE_FIRE_2012);
-  addEffect(FX_MODE_COLORWAVES, &mode_colorwaves, _data_FX_MODE_COLORWAVES);
-  addEffect(FX_MODE_BPM, &mode_bpm, _data_FX_MODE_BPM);
-  addEffect(FX_MODE_FILLNOISE8, &mode_fillnoise8, _data_FX_MODE_FILLNOISE8);
-  addEffect(FX_MODE_NOISE16_1, &mode_noise16_1, _data_FX_MODE_NOISE16_1);
-  addEffect(FX_MODE_NOISE16_2, &mode_noise16_2, _data_FX_MODE_NOISE16_2);
-  addEffect(FX_MODE_NOISE16_3, &mode_noise16_3, _data_FX_MODE_NOISE16_3);
-  addEffect(FX_MODE_NOISE16_4, &mode_noise16_4, _data_FX_MODE_NOISE16_4);
-  addEffect(FX_MODE_COLORTWINKLE, &mode_colortwinkle, _data_FX_MODE_COLORTWINKLE);
-  addEffect(FX_MODE_LAKE, &mode_lake, _data_FX_MODE_LAKE);
-  addEffect(FX_MODE_METEOR, &mode_meteor, _data_FX_MODE_METEOR);
-  addEffect(FX_MODE_RAILWAY, &mode_railway, _data_FX_MODE_RAILWAY);
-  addEffect(FX_MODE_RIPPLE, &mode_ripple, _data_FX_MODE_RIPPLE);
-  addEffect(FX_MODE_TWINKLEFOX, &mode_twinklefox, _data_FX_MODE_TWINKLEFOX);
-  addEffect(FX_MODE_HALLOWEEN_EYES, &mode_halloween_eyes, _data_FX_MODE_HALLOWEEN_EYES);
-  addEffect(FX_MODE_STATIC_PATTERN, &mode_static_pattern, _data_FX_MODE_STATIC_PATTERN);
-  addEffect(FX_MODE_TRI_STATIC_PATTERN, &mode_tri_static_pattern, _data_FX_MODE_TRI_STATIC_PATTERN);
-  addEffect(FX_MODE_SPOTS, &mode_spots, _data_FX_MODE_SPOTS);
-  addEffect(FX_MODE_GLITTER, &mode_glitter, _data_FX_MODE_GLITTER);
-  addEffect(FX_MODE_CANDLE, &mode_candle, _data_FX_MODE_CANDLE);
-  addEffect(FX_MODE_STARBURST, &mode_starburst, _data_FX_MODE_STARBURST);
-  addEffect(FX_MODE_EXPLODING_FIREWORKS, &mode_exploding_fireworks, _data_FX_MODE_EXPLODING_FIREWORKS);
-  addEffect(FX_MODE_BOUNCINGBALLS, &mode_bouncing_balls, _data_FX_MODE_BOUNCINGBALLS);
-  addEffect(FX_MODE_SINELON, &mode_sinelon, _data_FX_MODE_SINELON);
-  addEffect(FX_MODE_POPCORN, &mode_popcorn, _data_FX_MODE_POPCORN);
-  addEffect(FX_MODE_DRIP, &mode_drip, _data_FX_MODE_DRIP);
-  addEffect(FX_MODE_PLASMA, &mode_plasma, _data_FX_MODE_PLASMA);
-  addEffect(FX_MODE_PERCENT, &mode_percent, _data_FX_MODE_PERCENT);
-  addEffect(FX_MODE_HEARTBEAT, &mode_heartbeat, _data_FX_MODE_HEARTBEAT);
-  addEffect(FX_MODE_PACIFICA, &mode_pacifica, _data_FX_MODE_PACIFICA);
-  addEffect(FX_MODE_SUNRISE, &mode_sunrise, _data_FX_MODE_SUNRISE);
-  addEffect(FX_MODE_PHASED, &mode_phased, _data_FX_MODE_PHASED);
-  addEffect(FX_MODE_TWINKLEUP, &mode_twinkleup, _data_FX_MODE_TWINKLEUP);
-  addEffect(FX_MODE_NOISEPAL, &mode_noisepal, _data_FX_MODE_NOISEPAL);
-  addEffect(FX_MODE_SINEWAVE, &mode_sinewave, _data_FX_MODE_SINEWAVE);
-  addEffect(FX_MODE_FLOW, &mode_flow, _data_FX_MODE_FLOW);
-  addEffect(FX_MODE_CHUNCHUN, &mode_chunchun, _data_FX_MODE_CHUNCHUN);
-  addEffect(FX_MODE_DANCING_SHADOWS, &mode_dancing_shadows, _data_FX_MODE_DANCING_SHADOWS);
-  addEffect(FX_MODE_WASHING_MACHINE, &mode_washing_machine, _data_FX_MODE_WASHING_MACHINE);
-  addEffect(FX_MODE_BLENDS, &mode_blends, _data_FX_MODE_BLENDS);
-  addEffect(FX_MODE_TV_SIMULATOR, &mode_tv_simulator, _data_FX_MODE_TV_SIMULATOR);
-  addEffect(FX_MODE_PERLINMOVE, &mode_perlinmove, _data_FX_MODE_PERLINMOVE);
-  addEffect(FX_MODE_FLOWSTRIPE, &mode_FlowStripe, _data_FX_MODE_FLOWSTRIPE);
-  addEffect(FX_MODE_WAVESINS, &mode_wavesins, _data_FX_MODE_WAVESINS);
-  addEffect(FX_MODE_SHIMMER, &mode_shimmer, _data_FX_MODE_SHIMMER);
-  /*
-  #ifndef WLED_DISABLE_PARTICLESYSTEM1D
-  //addEffect(FX_MODE_PS1DDRIP, &mode_particleDrip, _data_FX_MODE_PS1DDRIP);
-  //addEffect(FX_MODE_PS1DPINBALL, &mode_particlePinball, _data_FX_MODE_PS1DPINBALL);
-  //addEffect(FX_MODE_PS1DDANCINGSHADOWS, &mode_particleDancingShadows, _data_FX_MODE_PS1DDANCINGSHADOWS);
-  //addEffect(FX_MODE_PS1DFIREWORKS, &mode_particleFireworks1D, _data_FX_MODE_PS1DFIREWORKS);
-  //addEffect(FX_MODE_PS1DSPARKLER, &mode_particleSparkler, _data_FX_MODE_PS1DSPARKLER);
-  addEffect(FX_MODE_PS1DHOURGLASS, &mode_particleHourglass, _data_FX_MODE_PS1DHOURGLASS);
-  addEffect(FX_MODE_PS1DSPRAY, &mode_particle1Dspray, _data_FX_MODE_PS1DSPRAY);
-  addEffect(FX_MODE_PS1DBALANCE, &mode_particleBalance, _data_FX_MODE_PS1DBALANCE);
-  //addEffect(FX_MODE_PS1DCHASE, &mode_particleChase, _data_FX_MODE_PS1DCHASE);
-  //addEffect(FX_MODE_PS1DSTARBURST, &mode_particleStarburst, _data_FX_MODE_PS1DSTARBURST);
-  //addEffect(FX_MODE_PS1DFIRE, &mode_particleFire1D, _data_FX_MODE_PS1DFIRE);
-  addEffect(FX_MODE_PS1DSPRINGY, &mode_particleSpringy, _data_FX_MODE_PS1DSPRINGY);
-  #endif // WLED_DISABLE_PARTICLESYSTEM1D
-  */
-  // --- 2D  effects ---
-#ifndef WLED_DISABLE_2D
-  addEffect(FX_MODE_2DTWINKLES, &mode_2Dtwinkles, _data_FX_MODE_2DTWINKLES);
-  addEffect(FX_MODE_2DFLOW, &mode_2Dflow, _data_FX_MODE_2DFLOW);
-  addEffect(FX_MODE_2DPLASMAROTOZOOM, &mode_2Dplasmarotozoom, _data_FX_MODE_2DPLASMAROTOZOOM);
-  addEffect(FX_MODE_2DSPACESHIPS, &mode_2Dspaceships, _data_FX_MODE_2DSPACESHIPS);
-  addEffect(FX_MODE_2DCRAZYBEES, &mode_2Dcrazybees, _data_FX_MODE_2DCRAZYBEES);
-  #if !defined(WLED_PS_REPLACE_FX) || defined(WLED_DISABLE_PARTICLESYSTEM2D)
-  addEffect(FX_MODE_2DGHOSTRIDER, &mode_2Dghostrider, _data_FX_MODE_2DGHOSTRIDER);
-  addEffect(FX_MODE_2DBLOBS, &mode_2Dfloatingblobs, _data_FX_MODE_2DBLOBS);
-  #endif
-  addEffect(FX_MODE_2DSCROLLTEXT, &mode_2Dscrollingtext, _data_FX_MODE_2DSCROLLTEXT);
-  addEffect(FX_MODE_2DDRIFTROSE, &mode_2Ddriftrose, _data_FX_MODE_2DDRIFTROSE);
-  addEffect(FX_MODE_2DDISTORTIONWAVES, &mode_2Ddistortionwaves, _data_FX_MODE_2DDISTORTIONWAVES);
-  addEffect(FX_MODE_2DANALOGCLOCK, &mode_2DAnalogClock, _data_FX_MODE_2DANALOGCLOCK);
-  addEffect(FX_MODE_2DNOISE, &mode_2Dnoise, _data_FX_MODE_2DNOISE);
-  addEffect(FX_MODE_2DFIRENOISE, &mode_2Dfirenoise, _data_FX_MODE_2DFIRENOISE);
-  addEffect(FX_MODE_2DSQUAREDSWIRL, &mode_2Dsquaredswirl, _data_FX_MODE_2DSQUAREDSWIRL);
-  addEffect(FX_MODE_2DDNA, &mode_2Ddna, _data_FX_MODE_2DDNA);
-  addEffect(FX_MODE_2DMATRIX, &mode_2Dmatrix, _data_FX_MODE_2DMATRIX);
-  addEffect(FX_MODE_2DMETABALLS, &mode_2Dmetaballs, _data_FX_MODE_2DMETABALLS);
-  addEffect(FX_MODE_2DPULSER, &mode_2DPulser, _data_FX_MODE_2DPULSER);
-  addEffect(FX_MODE_2DDRIFT, &mode_2DDrift, _data_FX_MODE_2DDRIFT);
-  addEffect(FX_MODE_2DSUNRADIATION, &mode_2DSunradiation, _data_FX_MODE_2DSUNRADIATION);
-  addEffect(FX_MODE_2DCOLOREDBURSTS, &mode_2DColoredBursts, _data_FX_MODE_2DCOLOREDBURSTS);
-  addEffect(FX_MODE_2DJULIA, &mode_2DJulia, _data_FX_MODE_2DJULIA);
-  addEffect(FX_MODE_2DGAMEOFLIFE, &mode_2Dgameoflife, _data_FX_MODE_2DGAMEOFLIFE);
-  addEffect(FX_MODE_2DTARTAN, &mode_2Dtartan, _data_FX_MODE_2DTARTAN);
-  addEffect(FX_MODE_2DPOLARLIGHTS, &mode_2DPolarLights, _data_FX_MODE_2DPOLARLIGHTS);
-  addEffect(FX_MODE_2DLISSAJOUS, &mode_2DLissajous, _data_FX_MODE_2DLISSAJOUS);
-  addEffect(FX_MODE_2DFRIZZLES, &mode_2DFrizzles, _data_FX_MODE_2DFRIZZLES);
-  addEffect(FX_MODE_2DPLASMABALL, &mode_2DPlasmaball, _data_FX_MODE_2DPLASMABALL);
-  addEffect(FX_MODE_2DHIPHOTIC, &mode_2DHiphotic, _data_FX_MODE_2DHIPHOTIC);
-  addEffect(FX_MODE_2DSINDOTS, &mode_2DSindots, _data_FX_MODE_2DSINDOTS);
-  addEffect(FX_MODE_2DDNASPIRAL, &mode_2DDNASpiral, _data_FX_MODE_2DDNASPIRAL);
-  addEffect(FX_MODE_2DBLACKHOLE, &mode_2DBlackHole, _data_FX_MODE_2DBLACKHOLE);
-  addEffect(FX_MODE_2DSOAP, &mode_2Dsoap, _data_FX_MODE_2DSOAP);
-  addEffect(FX_MODE_2DOCTOPUS, &mode_2Doctopus, _data_FX_MODE_2DOCTOPUS);
-  addEffect(FX_MODE_2DWAVINGCELL, &mode_2Dwavingcell, _data_FX_MODE_2DWAVINGCELL);
-  addEffect(FX_MODE_2DPERLINSCAPE, &mode_2D_perlinscape, _data_FX_MODE_2DPERLINSCAPE);
-  #ifndef WLED_DISABLE_PARTICLESYSTEM2D
-  addEffect(FX_MODE_PARTICLEVOLCANO, &mode_particlevolcano, _data_FX_MODE_PARTICLEVOLCANO);
-  addEffect(FX_MODE_PARTICLEFIREWORKS, &mode_particlefireworks, _data_FX_MODE_PARTICLEFIREWORKS);
-  addEffect(FX_MODE_PARTICLEVORTEX, &mode_particlevortex, _data_FX_MODE_PARTICLEVORTEX);
-  addEffect(FX_MODE_PARTICLEPERLIN, &mode_particleperlin, _data_FX_MODE_PARTICLEPERLIN);
-  addEffect(FX_MODE_PARTICLEPIT, &mode_particlepit, _data_FX_MODE_PARTICLEPIT);
-  addEffect(FX_MODE_PARTICLEBOX, &mode_particlebox, _data_FX_MODE_PARTICLEBOX);
-  addEffect(FX_MODE_PARTICLEATTRACTOR, &mode_particleattractor, _data_FX_MODE_PARTICLEATTRACTOR);
-  addEffect(FX_MODE_PARTICLEIMPACT, &mode_particleimpact, _data_FX_MODE_PARTICLEIMPACT);
-  addEffect(FX_MODE_PARTICLEWATERFALL, &mode_particlewaterfall, _data_FX_MODE_PARTICLEWATERFALL);
-  addEffect(FX_MODE_PARTICLESPRAY, &mode_particlespray, _data_FX_MODE_PARTICLESPRAY);
-  addEffect(FX_MODE_PARTICLEGHOSTRIDER, &mode_particleghostrider, _data_FX_MODE_PARTICLEGHOSTRIDER);
-  addEffect(FX_MODE_PARTICLEBLOBS, &mode_particleblobs, _data_FX_MODE_PARTICLEBLOBS);
-  addEffect(FX_MODE_PARTICLEGALAXY, &mode_particlegalaxy, _data_FX_MODE_PARTICLEGALAXY);
-  #endif // WLED_DISABLE_PARTICLESYSTEM2D
-#endif // WLED_DISABLE_2D
-
 }
 
 #undef FP_SHIFT
