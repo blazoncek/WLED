@@ -4,7 +4,9 @@
 extern "C" {
   uint32_t millis();
 }
+#ifndef GET_MILLIS
 #define GET_MILLIS millis
+#endif
 
 // WLED's implementation of fast trigonometric funtions
 uint16_t sin16_t(uint16_t);

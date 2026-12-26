@@ -9,7 +9,7 @@
 
 // version code in format yymmddb (b = daily build)
 #ifndef AUTOBUILD
-#define VERSION 2612210
+#define VERSION 2612260
 #else
 #define VERSION BUILD
 #endif
@@ -178,9 +178,6 @@
 #include "src/dependencies/json/AsyncJson-v6.h"
 #include "src/dependencies/json/ArduinoJson-v6.h"
 
-//#define FASTLED_INTERNAL //remove annoying pragma messages
-//#define USE_GET_MILLISECOND_TIMER
-//#include "FastLED.h"
 // fastled sin16 replacement
 #ifdef sin16
   #undef sin16
@@ -189,6 +186,8 @@
 #define cos16(x) cos16_t(x)
 #define sin8(x) sin8_t(x)
 #define cos8(x) cos8_t(x)
+// override millis() for custom beat88() timer
+#define GET_MILLIS get_millisecond_timer
 #include "src/dependencies/fastled_slim/fastled_slim.h"
 #include "const.h"
 #include "colors.h"

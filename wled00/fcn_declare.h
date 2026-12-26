@@ -130,6 +130,7 @@ void updateInterfaces(uint8_t callMode);
 void handleBrightness();
 void toggleRelay(bool on);
 void handleNightlight();
+uint32_t get_millisecond_timer();
 
 #ifdef WLED_ENABLE_LOXONE
 //lx_parser.cpp
