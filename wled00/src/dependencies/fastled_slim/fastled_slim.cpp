@@ -254,7 +254,7 @@ CRGB __attribute__((optimize("O2"))) ColorFromPalette(const CRGBPalette16& pal, 
 }
 
 CRGB __attribute__((optimize("O2"))) ColorFromPalette(const CRGBPalette256& pal, uint8_t index, uint8_t brightness, TBlendType blendType) {
-  const CRGB* entry = &(pal[0]) + index;
+  const CRGB* entry = (CRGB*)&(pal[0]) + index;
   unsigned red1   = entry->r;
   unsigned green1 = entry->g;
   unsigned blue1  = entry->b;

@@ -1351,7 +1351,7 @@ CRGBA Segment::color_from_palette(uint16_t i, bool mapping, bool moving, uint8_t
       case  4: r = f;       b = 255;     break;
       default: r = 255;     b = 255 - f; break;
     }
-    palcol = CRGBA(r, g, b);
+    palcol = CRGBA(r, g, b).nscale8(pbri);
   } else {
     // paletteBlend: 0 - wrap when moving, 1 - always wrap, 2 - never wrap, 3 - none (undefined/no interpolation of palette entries)
     // ColorFromPalette (for CRGBPalette16) interpolations are: NOBLEND, LINEARBLEND, LINEARBLEND_NOWRAP, we use LINEARBLEND for wrapping palette
