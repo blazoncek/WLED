@@ -381,8 +381,6 @@ extern byte realtimeMode;           // used in getMappedPixelIndex()
 #endif
 */
 
-#define MODE_COUNT                     187  // includes audioreactive modes
-
 
 #define TRANSITION_FADE            0x00  // universal
 #define TRANSITION_FAIRY_DUST      0x01  // universal
@@ -1001,6 +999,7 @@ class WS2812FX {
                                                               { if (_segments.size() < getMaxSegments()) _segments.emplace_back(start,stop,startY,stopY); }
     inline WS2812FX& suspend()                                { _suspend = true; return *this; }  // will suspend (and canacel) strip.service() execution
     inline void      resume()                                 { _suspend = false; }               // will resume strip.service() execution
+    inline void reserveCustomModes(size_t num)                { _mode.reserve(num); }             // try to preallocate memory for custom effects
 
     void calcMilliAmpsAvg();
     void restartRuntime();
@@ -1035,6 +1034,7 @@ class WS2812FX {
     inline uint8_t getMainSegmentId() const { return _mainSegment; }      // returns main segment index
     inline uint8_t getTargetFps() const     { return _targetFps; }        // returns rough FPS value for last 2s interval
     inline uint8_t getModeCount() const     { return _modeCount + 1; }    // returns number of registered modes/effects (0 based; there is always Solid)
+    inline size_t  getCustomModeCount() const { return _mode.size(); }
 
     uint16_t getLengthPhysical() const;
     uint16_t getLengthTotal() const;                                      // will include virtual/nonexistent pixels in matrix

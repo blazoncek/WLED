@@ -2746,6 +2746,7 @@ class AudioReactive : public Usermod {
         um_data->u_type[6] = UMT_BYTE;
         um_data->u_data[7] = &binNum;          // assigned in effect function from UI element!!! (Puddlepeak, Ripplepeak, Waterfall)
         um_data->u_type[7] = UMT_BYTE;
+        strip.reserveCustomModes(32 + strip.getCustomModeCount()); // resize vector to accommodate all AR effects
         strip.addEffect(FX_MODE_PIXELS, &mode_pixels, _data_FX_MODE_PIXELS);
         strip.addEffect(FX_MODE_PIXELWAVE, &mode_pixelwave, _data_FX_MODE_PIXELWAVE);
         strip.addEffect(FX_MODE_JUGGLES, &mode_juggles, _data_FX_MODE_JUGGLES);
@@ -3586,7 +3587,7 @@ CRGBA AudioReactive::getCRGBForBand(int x, int pal) {
 void AudioReactive::fillAudioPalettes() {
   if (!addPalettes || !enabled) return;
   std::array<byte, 72> tcp; //support gradient palettes with up to 18 entries [i, r, g, b]
-  for (int pal = paletteStart; pal < MAX_AR_PALETTES + paletteStart && pal < WLED_MAX_CUSTOM_PALETTES; pal++) {
+  for (int pal = paletteStart; pal < MAX_AR_PALETTES + paletteStart && pal < (int)WLED_MAX_CUSTOM_PALETTES; pal++) {
     tcp[0] = 0;  // anchor of first color - must be zero
     tcp[1] = 0;
     tcp[2] = 0;
