@@ -5932,12 +5932,12 @@ uint16_t mode_2Dfloatingblobs(void) {
           if (distSq > rSq) continue;
           int i = x, j = y;
           if (wrapX) {
-            if (i <  0    ) i += SEG_W;
-            if (i >= SEG_W) i -= SEG_W;
+            if (i <       0    ) i += SEG_W;
+            if (i >= (int)SEG_W) i -= SEG_W;
           }
           if (wrapY) {
-            if (j <  0    ) j += SEG_H;
-            if (j >= SEG_H) j -= SEG_H;
+            if (j <       0    ) j += SEG_H;
+            if (j >= (int)SEG_H) j -= SEG_H;
           }
           uint8_t brightness = 255;
           if (r <= FP_ONE) { // last pixel
@@ -6567,12 +6567,12 @@ uint16_t mode_2Dtwinkles() {
       cX += vX;
       cY += vY;
       if (wrapX) {
-        if (cX <  0                ) cX += SEG_W << FP_SHIFT;
-        if (cX >= (SEG_W<<FP_SHIFT)) cX -= SEG_W << FP_SHIFT;
+        if (cX <       0                ) cX += SEG_W << FP_SHIFT;
+        if (cX >= (int)(SEG_W<<FP_SHIFT)) cX -= SEG_W << FP_SHIFT;
       }
       if (wrapY) {
-        if (cY <  0                ) cY += SEG_H << FP_SHIFT;
-        if (cY >= (SEG_H<<FP_SHIFT)) cY -= SEG_H << FP_SHIFT;
+        if (cY <       0                ) cY += SEG_H << FP_SHIFT;
+        if (cY >= (int)(SEG_H<<FP_SHIFT)) cY -= SEG_H << FP_SHIFT;
       }
   }
 
@@ -6611,12 +6611,12 @@ uint16_t mode_2Dtwinkles() {
           if (distSq > rSq) continue;
           int i = x, j = y;
           if (wrapX) {
-            if (i <  0    ) i += SEG_W;
-            if (i >= SEG_W) i -= SEG_W;
+            if (i <       0    ) i += SEG_W;
+            if (i >= (int)SEG_W) i -= SEG_W;
           }
           if (wrapY) {
-            if (j <  0    ) j += SEG_H;
-            if (j >= SEG_H) j -= SEG_H;
+            if (j <       0    ) j += SEG_H;
+            if (j >= (int)SEG_H) j -= SEG_H;
           }
           uint8_t brightness;
           if (r < FP_ONE) { // last pixel
@@ -6671,7 +6671,7 @@ uint16_t mode_2Dtwinkles() {
         twinkles[i].vX = constrain(twinkles[i].vX, -4, 4);
       }
       twinkles[i].move(wrap, false);
-      if (twinkles[i].cY >= SEG_H << FP_SHIFT) {
+      if (twinkles[i].cY >= (int)SEG_H << FP_SHIFT) {
         twinkles[i].cY -= SEG_H << FP_SHIFT;
         twinkles[i].cX = hw_random16(0, SEG_W) << FP_SHIFT;
         twinkles[i].hue = hw_random8();

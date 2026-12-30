@@ -925,10 +925,10 @@ void WiFiEvent(WiFiEvent_t event)
     #endif
   #endif
     case ARDUINO_EVENT_WIFI_AP_PROBEREQRECVED: break;
+#endif
     default:
       DEBUG_PRINTF_P(PSTR("WiFi-E: Unhandled event %d @ %lus\n"), (int)event, millis()/1000);
       break;
-#endif
   }
 }
 

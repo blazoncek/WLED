@@ -1650,10 +1650,6 @@ void WS2812FX::blendSegment(const Segment &topSegment, uint8_t *_pixelCCT) const
   const int     length     = topSegment.length();     // physical segment length (counts all pixels in 2D segment)
   const int     width      = topSegment.width();
   const int     height     = topSegment.height();
-  const auto    XY         = [](int x, int y){ return x + y*Segment::maxWidth; };
-  const size_t  matrixSize = Segment::maxWidth * Segment::maxHeight;
-  const size_t  startIndx  = XY(topSegment.start, topSegment.startY);
-  const size_t  stopIndx   = startIndx + length;
   // if we are in live (mainSegmentOnly or override) mode and arlsDisableGammaCorrection is true we need to apply gamma to non-main segments
   // (realtimeLock() will set gamma32Func to nullGamma32 so bus will not apply gamma correction)
   // fix for wled#5661
@@ -1670,6 +1666,11 @@ void WS2812FX::blendSegment(const Segment &topSegment, uint8_t *_pixelCCT) const
   if (width*height == 1) transitionStyle = TRANSITION_FADE; // disable style for single pixel segments (use fade instead)
 
 #ifndef WLED_DISABLE_2D
+  const auto    XY         = [](int x, int y){ return x + y*Segment::maxWidth; };
+  const size_t  matrixSize = Segment::maxWidth * Segment::maxHeight;
+  const size_t  startIndx  = XY(topSegment.start, topSegment.startY);
+  const size_t  stopIndx   = startIndx + length;
+
   // zooming and rotation
   const int speedAdjust = 10 * WLED_FPS / getTargetFps(); // adjust rotation speed based on target fps
   auto RotateAndZoom = [](const CRGBA *srcPixels, CRGBA *destPixels, int midX, int midY, int cols, int rows, int shearAngleTimesTen, int zoomOffset, bool wrap, bool mirror) {
@@ -2595,6 +2596,8 @@ bool WS2812FX::deserializeMap(unsigned n) {
     // pre-fill with direct mapping (1D part)
     for (size_t i = minMappingSize; i < getLengthTotal(); i++) customMappingTable[i] = i;
 
+    char strRead[32]; // should be enough for "regular" coordinate; i.e. "[ 255 , 255 ]" including some extra whitespace
+    #ifndef WLED_DISABLE_2D
     size_t arrPos = f.position();  // remember position after "map":[
 
     #ifdef WLED_DEBUG
@@ -2617,8 +2620,6 @@ bool WS2812FX::deserializeMap(unsigned n) {
     f.seek(arrPos);             // go back to beginning of array
     #endif
 
-    char strRead[32]; // should be enough for "regular" coordinate; i.e. "[ 255 , 255 ]" including some extra whitespace
-    #ifndef WLED_DISABLE_2D
     bool read2D = f.find('[');  // we found the beginning of the first 2D entry "map":[[x,y],...
     f.seek(arrPos);             // go back to beginning of array
     if (isMatrix && read2D) {
