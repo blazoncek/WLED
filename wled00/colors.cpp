@@ -200,27 +200,27 @@ CRGBPalette16 generateHarmonicRandomPalette(const CRGBPalette16 &basepalette)
       break;
 
     case 1: // triadic
-      harmonics[0] = basehue + 113 + hw_random8(15);
-      harmonics[1] = basehue + 233 + hw_random8(15);
-      harmonics[2] = basehue -   7 + hw_random8(15);
+      harmonics[0] = basehue +  80 + hw_random8(15);
+      harmonics[1] = basehue + 165 + hw_random8(15);
+      harmonics[2] = basehue -   4 + hw_random8(15);
       break;
 
     case 2: // split-complementary
-      harmonics[0] = basehue + 145 + hw_random8(10);
-      harmonics[1] = basehue + 205 + hw_random8(10);
-      harmonics[2] = basehue -   5 + hw_random8(10);
+      harmonics[0] = basehue + 102 + hw_random8(10);
+      harmonics[1] = basehue + 145 + hw_random8(10);
+      harmonics[2] = basehue -   3 + hw_random8(10);
       break;
 
     case 3: // square
-      harmonics[0] = basehue +  85 + hw_random8(10);
-      harmonics[1] = basehue + 175 + hw_random8(10);
-      harmonics[2] = basehue + 265 + hw_random8(10);
+      harmonics[0] = basehue +  60 + hw_random8(10);
+      harmonics[1] = basehue + 123 + hw_random8(10);
+      harmonics[2] = basehue + 187 + hw_random8(10);
      break;
 
     case 4: // tetradic
-      harmonics[0] = basehue +  80 + hw_random8(20);
-      harmonics[1] = basehue + 170 + hw_random8(20);
-      harmonics[2] = basehue -  15 + hw_random8(30);
+      harmonics[0] = basehue +  56 + hw_random8(20);
+      harmonics[1] = basehue + 120 + hw_random8(20);
+      harmonics[2] = basehue -  10 + hw_random8(20);
      break;
   }
 
