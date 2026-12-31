@@ -31,16 +31,16 @@ void handleSettingsSet(AsyncWebServerRequest *request, byte subPage)
       char sn[5] = "SN"; sn[2] = 48+n; sn[4] = 0; //subnet mask
       if (request->hasArg(cs)) {
         if (n >= multiWiFi.size()) multiWiFi.emplace_back(); // expand vector by one
-        char oldSSID[33]; strcpy(oldSSID, multiWiFi[n].clientSSID);
-        char oldPass[65]; strcpy(oldPass, multiWiFi[n].clientPass);
-        uint8_t oldBSSID[6]; memcpy(oldBSSID, multiWiFi[n].bssid, 6);  // save old BSSID
+        char oldSSID[sizeof(multiWiFi[0].clientSSID)]; strcpy(oldSSID, multiWiFi[n].clientSSID);
+        char oldPass[sizeof(multiWiFi[0].clientPass)]; strcpy(oldPass, multiWiFi[n].clientPass);
+        uint8_t oldBSSID[sizeof(multiWiFi[0].bssid)]; memcpy(oldBSSID, multiWiFi[n].bssid, 6);  // save old BSSID
 
-        strlcpy(multiWiFi[n].clientSSID, request->arg(cs).c_str(), 33);
-        if (strlen(oldSSID) == 0 || strncmp(multiWiFi[n].clientSSID, oldSSID, 32)) {
+        strlcpy(multiWiFi[n].clientSSID, request->arg(cs).c_str(), sizeof(multiWiFi[0].clientSSID));
+        if (strlen(oldSSID) == 0 || strncmp(multiWiFi[n].clientSSID, oldSSID, sizeof(multiWiFi[0].clientSSID))) {
           // new SSID differs from old
           forceReconnect = true;
         }
-        if (!isAsterisksOnly(request->arg(pw).c_str(), 65)) {
+        if (!isAsterisksOnly(request->arg(pw).c_str(), sizeof(multiWiFi[0].clientPass))) {
           // password changed
           strlcpy(multiWiFi[n].clientPass, request->arg(pw).c_str(), 65);
           forceReconnect = true;
@@ -417,7 +417,7 @@ void handleSettingsSet(AsyncWebServerRequest *request, byte subPage)
   //UI
   if (subPage == SUBPAGE_UI)
   {
-    strlcpy(serverDescription, request->arg(F("DS")).c_str(), 33);
+    strlcpy(serverDescription, request->arg(F("DS")).c_str(), sizeof(serverDescription));
     simplifiedUI = request->hasArg(F("SU"));
     DEBUG_PRINTLN(F("Enumerating ledmaps"));
     enumerateLedmaps();
@@ -510,14 +510,14 @@ void handleSettingsSet(AsyncWebServerRequest *request, byte subPage)
 
     #ifndef WLED_DISABLE_MQTT
     mqttEnabled = request->hasArg(F("MQ"));
-    strlcpy(mqttServer, request->arg(F("MS")).c_str(), MQTT_MAX_SERVER_LEN+1);
+    strlcpy(mqttServer, request->arg(F("MS")).c_str(), sizeof(mqttServer));
     t = request->arg(F("MQPORT")).toInt();
     if (t > 0) mqttPort = t;
-    strlcpy(mqttUser, request->arg(F("MQUSER")).c_str(), 41);
-    if (!isAsterisksOnly(request->arg(F("MQPASS")).c_str(), 41)) strlcpy(mqttPass, request->arg(F("MQPASS")).c_str(), 65);
-    strlcpy(mqttClientID, request->arg(F("MQCID")).c_str(), 41);
-    strlcpy(mqttDeviceTopic, request->arg(F("MD")).c_str(), MQTT_MAX_TOPIC_LEN+1);
-    strlcpy(mqttGroupTopic, request->arg(F("MG")).c_str(), MQTT_MAX_TOPIC_LEN+1);
+    strlcpy(mqttUser, request->arg(F("MQUSER")).c_str(), sizeof(mqttUser));
+    if (!isAsterisksOnly(request->arg(F("MQPASS")).c_str(), sizeof(mqttPass))) strlcpy(mqttPass, request->arg(F("MQPASS")).c_str(), sizeof(mqttPass));
+    strlcpy(mqttClientID, request->arg(F("MQCID")).c_str(), sizeof(mqttClientID));
+    strlcpy(mqttDeviceTopic, request->arg(F("MD")).c_str(), sizeof(mqttDeviceTopic));
+    strlcpy(mqttGroupTopic, request->arg(F("MG")).c_str(), sizeof(mqttGroupTopic));
     buttonPublishMqtt = request->hasArg(F("BM"));
     retainMqttMsg = request->hasArg(F("RT"));
     #endif
@@ -551,7 +551,7 @@ void handleSettingsSet(AsyncWebServerRequest *request, byte subPage)
   if (subPage == SUBPAGE_TIME)
   {
     ntpEnabled = request->hasArg(F("NT"));
-    strlcpy(ntpServerName, request->arg(F("NS")).c_str(), 33);
+    strlcpy(ntpServerName, request->arg(F("NS")).c_str(), sizeof(ntpServerName));
     ntpPreferDHCP = request->hasArg(F("DH"));
     useAMPM = !request->hasArg(F("CF"));
     currentTimezone = request->arg(F("TZ")).toInt();
@@ -660,7 +660,7 @@ void handleSettingsSet(AsyncWebServerRequest *request, byte subPage)
         unsigned numZeros = 0;
         for (unsigned i = 0; i < pinLen; i++) numZeros += (pin[i] == '0');
         if (numZeros < pinLen || pinLen == 0) { // ignore 0000 input (placeholder)
-          strlcpy(settingsPIN, pin, 5);
+          strlcpy(settingsPIN, pin, sizeof(settingsPIN));
         }
         settingsPIN[4] = 0;
       }
@@ -669,14 +669,11 @@ void handleSettingsSet(AsyncWebServerRequest *request, byte subPage)
     bool pwdCorrect = !otaLock; //always allow access if ota not locked
     if (request->hasArg(F("OP")))
     {
-      if (otaLock && strcmp(otaPass,request->arg(F("OP")).c_str()) == 0)
-      {
+      if (otaLock) {
         // brute force protection: do not unlock even if correct if last save was less than 3 seconds ago
-        if (millis() - lastEditTime > PIN_RETRY_COOLDOWN) pwdCorrect = true;
-      }
-      if (!otaLock && request->arg(F("OP")).length() > 0)
-      {
-        strlcpy(otaPass,request->arg(F("OP")).c_str(), 33); // set new OTA password
+        if (millis() - lastEditTime > PIN_RETRY_COOLDOWN && strncmp(otaPass, request->arg(F("OP")).c_str(), sizeof(otaPass)) == 0) pwdCorrect = true;
+      } else {
+        if (request->arg(F("OP")).length() > 0) strlcpy(otaPass, request->arg(F("OP")).c_str(), sizeof(otaPass)); // set new OTA password
       }
     }
 
@@ -684,7 +681,9 @@ void handleSettingsSet(AsyncWebServerRequest *request, byte subPage)
     {
       otaLock = request->hasArg(F("NO"));
       wifiLock = request->hasArg(F("OW"));
+      #ifdef WLED_ENABLE_AOTA
       aOtaEnabled = request->hasArg(F("AO"));
+      #endif
       //createEditHandler(correctPIN && !otaLock);
       otaSameSubnet = request->hasArg(F("SU"));
     }

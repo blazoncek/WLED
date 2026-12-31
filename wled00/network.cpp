@@ -181,7 +181,7 @@ void AsyncDNS::_dns_callback(const char *name, const ip_addr_t *ipaddr, void *ar
 }
 
 
-#if defined(ARDUINO_ARCH_ESP32) && defined(WLED_USE_ETHERNET)
+#ifdef WLED_USE_ETHERNET
 // The following six pins are neither configurable nor
 // can they be re-assigned through IOMUX / GPIO matrix.
 // See https://docs.espressif.com/projects/esp-idf/en/latest/esp32/hw-reference/esp32/get-started-ethernet-kit-v1.1.html#ip101gri-phy-interface

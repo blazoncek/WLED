@@ -272,7 +272,9 @@ bool FSEditor::canHandle(AsyncWebServerRequest *request) {
       if (request->hasParam(FPSTR(v_list)))
         return true;
       if (request->hasParam(FPSTR(v_edit))) {
+        #ifndef WLED_DEBUG
         if (request->arg(FPSTR(v_edit)).indexOf(FPSTR(s_wsec)) > -1) return false; //make sure wsec.json is not served
+        #endif
         request->_tempFile = _fs.open(request->arg(FPSTR(v_edit)), "r");
         if (!request->_tempFile) {
           return false;
@@ -285,7 +287,9 @@ bool FSEditor::canHandle(AsyncWebServerRequest *request) {
         #endif
       }
       if (request->hasParam(FPSTR(v_download))) {
+        #ifndef WLED_DEBUG
         if (request->arg(FPSTR(v_download)).indexOf(FPSTR(s_wsec)) > -1) return false; //make sure wsec.json is not served
+        #endif
         request->_tempFile = _fs.open(request->arg(FPSTR(v_download)), "r");
         if (!request->_tempFile) {
           return false;
@@ -335,7 +339,9 @@ void FSEditor::handleRequest(AsyncWebServerRequest *request) {
         File entry = dir.openFile("r");
       #endif
         String fname = entry.name();
+        #ifndef WLED_DEBUG
         if (fname.indexOf(FPSTR(s_wsec)) == -1) {
+        #endif
           if (output != "[") output += ',';
           output += F("{\"type\":\"file\",\"name\":\"");
           if (fname[0] != '/') output += '/';
@@ -343,7 +349,9 @@ void FSEditor::handleRequest(AsyncWebServerRequest *request) {
           output += F("\",\"size\":");
           output += String(entry.size());
           output += '}';
+        #ifndef WLED_DEBUG
         }
+        #endif
         #ifdef ARDUINO_ARCH_ESP32
         entry = dir.openNextFile();
         #else
@@ -547,6 +555,18 @@ void initServer()
         releaseJSONBufferLock();
         serveJsonError(request, 401, ERR_DENIED);
         return;
+      }
+      const char *pwd = root["ota"]["psk"].as<const char*>();
+      if (otaLock && (root["ota"].isNull() || !(pwd && strncmp(otaPass, pwd, sizeof(otaPass)) == 0))) {
+        if (wifiLock) {
+          root.remove("nw");
+          root.remove("ap");
+          root.remove(F("wifi"));
+          #ifdef WLED_USE_ETHERNET
+          root.remove(F("eth"));
+          #endif
+        }
+        root.remove("ota");
       }
       verboseResponse = deserializeConfig(root); //use verboseResponse to determine whether cfg change should be saved immediately
     }

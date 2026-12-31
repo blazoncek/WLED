@@ -9,7 +9,7 @@
 
 // version code in format yymmddb (b = daily build)
 #ifndef AUTOBUILD
-#define VERSION 2612261
+#define VERSION 2612310
 #else
 #define VERSION BUILD
 #endif
@@ -349,6 +349,10 @@ WLED_GLOBAL uint8_t txPower _INIT(WIFI_POWER_19_5dBm);
   #endif
 #endif
 
+#if defined(ESP8266) && defined(WLED_USE_ETHERNET)
+  #undef WLED_USE_ETHERNET
+  #warning WLED_USE_ETHERNET was defined while compiling for ESP8266. It has been undefined.
+#endif
 #ifdef WLED_USE_ETHERNET
   #ifdef WLED_ETH_DEFAULT                                       // default ethernet board type if specified
     WLED_GLOBAL uint8_t ethernetType _INIT(WLED_ETH_DEFAULT);   // ethernet board type

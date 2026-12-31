@@ -52,10 +52,13 @@ bool deserializeConfig(JsonObject doc, bool fromFS) {
 
   JsonObject id = doc["id"];
   // legacy behaviour
-  getStringFromJson(hostName, id[F("mdns")], sizeof(hostName));
-  if (strlen(hostName) == 0) {
-    mDNSenabled = false; // if no host name is set, disable mDNS
-    sprintf_P(hostName, PSTR("wled-%.*s"), 6, escapedMac + 6);
+  if (fromFS) {
+    getStringFromJson(hostName, id[F("mdns")], sizeof(hostName));
+    if (strlen(hostName) == 0) {
+      mDNSenabled = false; // if no host name is set, disable mDNS
+      sprintf_P(hostName, PSTR("wled-%.*s"), 6, escapedMac + 6);
+      needsSave = true; // we need to re-save config to remove legacy parameter
+    }
   }
 
   getStringFromJson(serverDescription, id["name"], sizeof(serverDescription));
@@ -64,6 +67,7 @@ bool deserializeConfig(JsonObject doc, bool fromFS) {
 #endif
   CJSON(simplifiedUI, id[F("sui")]);
 
+  // doc["nw"] will be missing from JSON POST if supplied password (in ota["psk"]) didn't match and otaLock is enabled (taken care of in wled_server.cpp)
   JsonObject nw = doc["nw"];
   CJSON(mDNSenabled, nw[F("mdns")]);
   getStringFromJson(hostName, nw["name"], sizeof(hostName));
@@ -105,16 +109,16 @@ bool deserializeConfig(JsonObject doc, bool fromFS) {
       char pass[65] = "";
       char bssid[13] = "";
       IPAddress nIP = (uint32_t)0U, nGW = (uint32_t)0U, nSN = (uint32_t)0x00FFFFFF; // little endian
-      getStringFromJson(ssid, wifi[F("ssid")], 33);
-      getStringFromJson(pass, wifi["psk"], 65); // password is not normally present but if it is, use it
-      getStringFromJson(bssid, wifi[F("bssid")], 13);
+      getStringFromJson(ssid, wifi[F("ssid")], sizeof(ssid));
+      getStringFromJson(pass, wifi["psk"], sizeof(pass)); // password is not normally present but if it is, use it
+      getStringFromJson(bssid, wifi[F("bssid")], sizeof(bssid));
       for (size_t i = 0; i < 4; i++) {
         CJSON(nIP[i], ip[i]);
         CJSON(nGW[i], gw[i]);
         CJSON(nSN[i], sn[i]);
       }
-      if (strlen(ssid) > 0) strlcpy(multiWiFi[n].clientSSID, ssid, 33); // this will keep old SSID intact if not present in JSON
-      if (strlen(pass) > 0) strlcpy(multiWiFi[n].clientPass, pass, 65); // this will keep old password intact if not present in JSON
+      if (strlen(ssid) > 0) strlcpy(multiWiFi[n].clientSSID, ssid, sizeof(multiWiFi[0].clientSSID)); // this will keep old SSID intact if not present in JSON
+      if (strlen(pass) > 0) strlcpy(multiWiFi[n].clientPass, pass, sizeof(multiWiFi[0].clientPass)); // this will keep old password intact if not present in JSON
       if (strlen(bssid) > 0) fillStr2MAC(multiWiFi[n].bssid, bssid);
       multiWiFi[n].staticIP = nIP;
       multiWiFi[n].staticGW = nGW;
@@ -139,9 +143,10 @@ bool deserializeConfig(JsonObject doc, bool fromFS) {
   else if (oldEth != ethernetType) rebootNeeded = true;
 #endif
 
+  // doc["ap"] will be missing from JSON POST if supplied password (in ota["psk"]) didn't match and otaLock is enabled (taken care of in wled_server.cpp)
   JsonObject ap = doc["ap"];
-  getStringFromJson(apSSID, ap[F("ssid")], 33);
-  getStringFromJson(apPass, ap["psk"] , 65); //normally not present due to security
+  getStringFromJson(apSSID, ap[F("ssid")], sizeof(apSSID));
+  getStringFromJson(apPass, ap["psk"] , sizeof(apPass)); //normally not present due to security
   //int ap_pskl = ap[F("pskl")];
   CJSON(apChannel, ap[F("chan")]);
   if (apChannel > 13 || apChannel < 1) apChannel = 1;
@@ -155,6 +160,7 @@ bool deserializeConfig(JsonObject doc, bool fromFS) {
   }
   */
 
+  // doc["wifi"] will be missing from JSON POST if supplied password (in ota["psk"]) didn't match and otaLock is enabled (taken care of in wled_server.cpp)
   JsonObject wifi = doc[F("wifi")];
   noWifiSleep = !(wifi[F("sleep")] | !noWifiSleep); // inverted
   CJSON(force802_3g, wifi[F("phy")]); //force phy mode g?
@@ -189,11 +195,11 @@ bool deserializeConfig(JsonObject doc, bool fromFS) {
   uint8_t cctBlending = hw_led[F("cb")] | Bus::getCCTBlend();
   Bus::setCCTBlend(cctBlending);
   strip.setTargetFps(hw_led["fps"]); //NOP if 0, default 42 FPS
-  #if defined(ARDUINO_ARCH_ESP32) && !defined(CONFIG_IDF_TARGET_ESP32C3)
+#if defined(ARDUINO_ARCH_ESP32) && !defined(CONFIG_IDF_TARGET_ESP32C3)
   CJSON(useParallelI2S, hw_led[F("prl")]);
-  #endif
+#endif
 
-  #ifndef WLED_DISABLE_2D
+#ifndef WLED_DISABLE_2D
   // 2D Matrix Settings
   JsonObject matrix = hw_led[F("matrix")];
   if (!matrix.isNull()) {
@@ -223,7 +229,7 @@ bool deserializeConfig(JsonObject doc, bool fromFS) {
     // cannot call strip.deserializeLedmap()/strip.setUpMatrix() here due to already locked JSON buffer
     if (!fromFS) doInit |= INIT_2D; // if called at boot (fromFS==true), WLED::beginStrip() will take care of setting up matrix
   }
-  #endif
+#endif
 
   JsonArray ins = hw_led["ins"];
   if (!ins.isNull()) {
@@ -349,7 +355,7 @@ bool deserializeConfig(JsonObject doc, bool fromFS) {
 
   // determine if any (one) of the buses uses HSPI (2-pin digital bus) while at the same time compiled with Ethernet
   bool hspiInUse = false;
-  #if defined(WLED_USE_ETHERNET) && !defined(ESP8266)
+#ifdef WLED_USE_ETHERNET
   for (const auto &bus : busConfigs) {
     if (bus.type >= TYPE_2PIN_MIN && bus.type <= TYPE_2PIN_MAX) {
       DEBUG_PRINTLN(F("HSPI in use by bus."));
@@ -357,7 +363,7 @@ bool deserializeConfig(JsonObject doc, bool fromFS) {
       break;
     }
   }
-  #endif
+#endif
 
   // read color order map configuration
   JsonArray hw_com = hw[F("com")];
@@ -491,7 +497,7 @@ bool deserializeConfig(JsonObject doc, bool fromFS) {
 
   CJSON(buttonPublishMqtt, btn_obj["mqtt"]);
 
-  #ifndef WLED_DISABLE_INFRARED
+#ifndef WLED_DISABLE_INFRARED
   int hw_ir_pin = hw["ir"]["pin"] | -2; // 4
   if (hw_ir_pin > -2) {
     PinManager::deallocatePin(irPin, PinOwner::IR);
@@ -502,7 +508,7 @@ bool deserializeConfig(JsonObject doc, bool fromFS) {
     }
   }
   CJSON(irEnabled, hw["ir"]["type"]);
-  #endif
+#endif
   CJSON(irApplyToAllSelected, hw["ir"]["sel"]);
 
   JsonObject relay = hw[F("relay")];
@@ -596,7 +602,7 @@ bool deserializeConfig(JsonObject doc, bool fromFS) {
     spi_sclk = -1;
     spi_ssel = -1;
   }
-  #ifndef ESP8266
+#ifndef ESP8266
   bool spiConfigured = !hspiInUse && spi_mosi >= 0 && spi_miso >= 0 && spi_sclk >= 0 && spi_ssel >= 0;
   CJSON(sdCard, hw["if"][F("spi-sd")]);
   sdCard = sdCard && spiConfigured;
@@ -613,11 +619,11 @@ bool deserializeConfig(JsonObject doc, bool fromFS) {
     }
     #endif
   }
-  #endif
+#endif
 
-  #if defined(STATUSLED)
+#if defined(STATUSLED)
   //int hw_status_pin = hw[F("status")]["pin"]; // -1
-  #endif
+#endif
 
   JsonObject light = doc[F("light")];
   CJSON(briMultiplier, light[F("scale-bri")]);
@@ -715,7 +721,7 @@ bool deserializeConfig(JsonObject doc, bool fromFS) {
   CJSON(receiveDirect, if_live["en"]);  // UDP/Hyperion realtime
   CJSON(useMainSegmentOnly, if_live[F("mso")]);
   CJSON(realtimeRespectLedMaps, if_live[F("rlm")]);
-  #ifndef WLED_USE_DDP_ONLY
+#ifndef WLED_USE_DDP_ONLY
   port = e131Port;
   CJSON(port, if_live["port"]); // 5568
   // cycle random ports until unused is found
@@ -725,20 +731,20 @@ bool deserializeConfig(JsonObject doc, bool fromFS) {
     if (!fromFS) doInit |= INIT_UDP;
   }
   CJSON(e131Multicast, if_live[F("mc")]);
-  #endif
+#endif
 
   JsonObject if_live_dmx = if_live["dmx"];
   CJSON(e131SkipOutOfSequence, if_live_dmx[F("seqskip")]);
   CJSON(DMXAddress, if_live_dmx[F("addr")]);
   if (!DMXAddress || DMXAddress > 510) DMXAddress = 1;
-  #ifndef WLED_USE_DDP_ONLY
+#ifndef WLED_USE_DDP_ONLY
   CJSON(e131Universe, if_live_dmx[F("uni")]);
   CJSON(DMXSegmentSpacing, if_live_dmx[F("dss")]);
   if (DMXSegmentSpacing > 150) DMXSegmentSpacing = 0;
   CJSON(e131Priority, if_live_dmx[F("e131prio")]);
   if (e131Priority > 200) e131Priority = 200;
   CJSON(DMXMode, if_live_dmx["mode"]);
-  #endif
+#endif
 
   tdd = if_live[F("timeout")] | -1;
   if (tdd >= 0) realtimeTimeoutMs = tdd * 100;
@@ -756,15 +762,15 @@ bool deserializeConfig(JsonObject doc, bool fromFS) {
 #ifndef WLED_DISABLE_MQTT
   JsonObject if_mqtt = interfaces["mqtt"];
   CJSON(mqttEnabled, if_mqtt["en"]);
-  getStringFromJson(mqttServer, if_mqtt[F("broker")], MQTT_MAX_SERVER_LEN+1);
+  getStringFromJson(mqttServer, if_mqtt[F("broker")], sizeof(mqttServer));
   CJSON(mqttPort, if_mqtt["port"]); // 1883
-  getStringFromJson(mqttUser, if_mqtt[F("user")], 41);
-  getStringFromJson(mqttPass, if_mqtt["psk"], 65); //normally not present due to security
-  getStringFromJson(mqttClientID, if_mqtt[F("cid")], 41);
+  getStringFromJson(mqttUser, if_mqtt[F("user")], sizeof(mqttUser));
+  getStringFromJson(mqttPass, if_mqtt["psk"], sizeof(mqttPass)); //normally not present due to security
+  getStringFromJson(mqttClientID, if_mqtt[F("cid")], sizeof(mqttClientID));
   if (mqttClientID[0] == 0) sprintf_P(mqttClientID, PSTR("WLED-%.*s"), 6, escapedMac + 6);
-  getStringFromJson(mqttDeviceTopic, if_mqtt[F("topics")][F("device")], MQTT_MAX_TOPIC_LEN+1); // "wled/test"
+  getStringFromJson(mqttDeviceTopic, if_mqtt[F("topics")][F("device")], sizeof(mqttDeviceTopic)); // "wled/test"
   if (mqttDeviceTopic[0] == 0) sprintf_P(mqttDeviceTopic, PSTR("wled/%.*s"), 6, escapedMac + 6);
-  getStringFromJson(mqttGroupTopic, if_mqtt[F("topics")][F("group")], MQTT_MAX_TOPIC_LEN+1); // ""
+  getStringFromJson(mqttGroupTopic, if_mqtt[F("topics")][F("group")], sizeof(mqttGroupTopic)); // ""
   CJSON(retainMqttMsg, if_mqtt[F("rtn")]);
 #endif
 
@@ -788,7 +794,7 @@ bool deserializeConfig(JsonObject doc, bool fromFS) {
 
   JsonObject if_ntp = interfaces[F("ntp")];
   CJSON(ntpEnabled, if_ntp["en"]);
-  getStringFromJson(ntpServerName, if_ntp[F("host")], 33); // "1.wled.pool.ntp.org"
+  getStringFromJson(ntpServerName, if_ntp[F("host")], sizeof(ntpServerName)); // "1.wled.pool.ntp.org"
   CJSON(ntpPreferDHCP, if_ntp[F("dhcp")]);
   CJSON(currentTimezone, if_ntp[F("tz")]);
   CJSON(utcOffsetSecs, if_ntp[F("offset")]);
@@ -855,21 +861,18 @@ bool deserializeConfig(JsonObject doc, bool fromFS) {
     }
   }
 
+  // doc["ota"] will be missing from JSON POST if supplied password (in ota["psk"]) didn't match (taken care of in wled_server.cpp)
+  // ota["psk"] and ota["pwd"] are not normally present in JSON (ota["psk"] being unlock password, and ota["pwd"] being password to store)
   JsonObject ota = doc["ota"];
-  const char* pwd = ota["psk"]; //normally not present due to security
+  CJSON(otaLock, ota[F("lock")]);
+  CJSON(wifiLock, ota[F("lock-wifi")]);
+#ifdef WLED_ENABLE_AOTA
+  CJSON(aOtaEnabled, ota[F("aota")]);
+#endif
+  getStringFromJson(otaPass, ota[F("pwd")], sizeof(otaPass)); //normally not present due to security
+  CJSON(otaSameSubnet, ota[F("same-subnet")]);
 
-  bool pwdCorrect = !otaLock; //always allow access if ota not locked
-  if (pwd != nullptr && strncmp(otaPass, pwd, 33) == 0) pwdCorrect = true;
-
-  if (pwdCorrect) { //only accept these values from cfg.json if ota is unlocked (else from wsec.json)
-    CJSON(otaLock, ota[F("lock")]);
-    CJSON(wifiLock, ota[F("lock-wifi")]);
-    CJSON(aOtaEnabled, ota[F("aota")]);
-    getStringFromJson(otaPass, pwd, 33); //normally not present due to security
-    CJSON(otaSameSubnet, ota[F("same-subnet")]);
-  }
-
-  #ifdef WLED_ENABLE_DMX
+#ifdef WLED_ENABLE_DMX
   JsonObject dmx = doc["dmx"];
   CJSON(DMXChannels, dmx[F("chan")]);
   CJSON(DMXGap,dmx[F("gap")]);
@@ -883,12 +886,12 @@ bool deserializeConfig(JsonObject doc, bool fromFS) {
   }
 
   CJSON(e131ProxyUniverse, dmx[F("e131proxy")]);
-  #endif
+#endif
 
   DEBUG_PRINTLN(F("Starting usermod config."));
   JsonObject usermods_settings = doc["um"];
   if (!usermods_settings.isNull()) {
-    needsSave = !UsermodManager::readFromConfig(usermods_settings);
+    needsSave |= !UsermodManager::readFromConfig(usermods_settings);
   }
 
   if (fromFS) return needsSave;
@@ -1033,11 +1036,11 @@ void serializeConfig() {
   hw_led[F("cb")] = Bus::getCCTBlend();
   hw_led["fps"] = strip.getTargetFps();
   //hw_led[F("rgbwm")] = Bus::getGlobalAWMode(); // global auto white mode override (deprecated and removed from configuration)
-  #if defined(ARDUINO_ARCH_ESP32) && !defined(CONFIG_IDF_TARGET_ESP32C3)
+#if defined(ARDUINO_ARCH_ESP32) && !defined(CONFIG_IDF_TARGET_ESP32C3)
   hw_led[F("prl")] = BusManager::hasParallelOutput();
-  #endif
+#endif
 
-  #ifndef WLED_DISABLE_2D
+#ifndef WLED_DISABLE_2D
   // 2D Matrix Settings
   if (strip.isMatrix) {
     JsonObject matrix = hw_led.createNestedObject(F("matrix"));
@@ -1055,7 +1058,7 @@ void serializeConfig() {
       pnl["w"] = strip.panel[i].width;
     }
   }
-  #endif
+#endif
 
   JsonArray hw_led_ins = hw_led.createNestedArray("ins");
 
@@ -1126,10 +1129,10 @@ void serializeConfig() {
   hw_btn["mqtt"] = buttonPublishMqtt;
 
   JsonObject hw_ir = hw.createNestedObject("ir");
-  #ifndef WLED_DISABLE_INFRARED
+#ifndef WLED_DISABLE_INFRARED
   hw_ir["pin"] = irPin;
   hw_ir["type"] = irEnabled;  // the byte 'irEnabled' does contain the IR-Remote Type ( 0=disabled )
-  #endif
+#endif
   hw_ir["sel"] = irApplyToAllSelected;
 
   JsonObject hw_relay = hw.createNestedObject(F("relay"));
@@ -1149,14 +1152,14 @@ void serializeConfig() {
   hw_if_spi.add(spi_sclk);
   hw_if_spi.add(spi_miso);
   hw_if_spi.add(spi_ssel);
-  #ifndef ESP8266
+#ifndef ESP8266
   hw_if[F("spi-sd")] = sdCard;
-  #endif
+#endif
 
-  #if defined(STATUSLED)
+#if defined(STATUSLED)
   //JsonObject hw_status = hw.createNestedObject("status");
   //hw_status["gpio"] = STATUSLED;  // do not use "pin" as it will prevent use of it in usermods or other HW
-  #endif
+#endif
 
   JsonObject light = root.createNestedObject(F("light"));
   light[F("scale-bri")] = briMultiplier;
@@ -1221,20 +1224,20 @@ void serializeConfig() {
   if_live["en"] = receiveDirect; // UDP/Hyperion realtime
   if_live[F("mso")] = useMainSegmentOnly;
   if_live[F("rlm")] = realtimeRespectLedMaps;
-  #ifndef WLED_USE_DDP_ONLY
+#ifndef WLED_USE_DDP_ONLY
   if_live["port"] = e131Port;
   if_live[F("mc")] = e131Multicast;
-  #endif
+#endif
 
   JsonObject if_live_dmx = if_live.createNestedObject("dmx");
   if_live_dmx[F("seqskip")] = e131SkipOutOfSequence;
   if_live_dmx[F("addr")] = DMXAddress;
-  #ifndef WLED_USE_DDP_ONLY
+#ifndef WLED_USE_DDP_ONLY
   if_live_dmx[F("uni")] = e131Universe;
   if_live_dmx[F("e131prio")] = e131Priority;
   if_live_dmx[F("dss")] = DMXSegmentSpacing;
   if_live_dmx["mode"] = DMXMode;
-  #endif
+#endif
 
   if_live[F("timeout")] = realtimeTimeoutMs / 100;
   if_live[F("maxbri")] = arlsForceMaxBri;
@@ -1334,10 +1337,12 @@ void serializeConfig() {
   ota[F("lock")] = otaLock;
   ota[F("lock-wifi")] = wifiLock;
   ota[F("pskl")] = strlen(otaPass);
+#ifdef WLED_ENABLE_AOTA
   ota[F("aota")] = aOtaEnabled;
+#endif
   ota[F("same-subnet")] = otaSameSubnet;
 
-  #ifdef WLED_ENABLE_DMX
+#ifdef WLED_ENABLE_DMX
   JsonObject dmx = root.createNestedObject("dmx");
   dmx[F("chan")] = DMXChannels;
   dmx[F("gap")] = DMXGap;
@@ -1350,7 +1355,7 @@ void serializeConfig() {
   }
 
   dmx[F("e131proxy")] = e131ProxyUniverse;
-  #endif
+#endif
 
   JsonObject usermods_settings = root.createNestedObject("um");
   UsermodManager::addToConfig(usermods_settings);
@@ -1390,34 +1395,36 @@ bool deserializeConfigSec() {
     if (nw_ins.size() > 1 && nw_ins.size() > multiWiFi.size()) multiWiFi.resize(nw_ins.size()); // resize constructs objects while resizing
     for (JsonObject wifi : nw_ins) {
       char pw[65] = "";
-      getStringFromJson(pw, wifi["psk"], 65);
-      strlcpy(multiWiFi[n].clientPass, pw, 65);
+      getStringFromJson(pw, wifi["psk"], sizeof(pw));
+      strlcpy(multiWiFi[n].clientPass, pw, sizeof(multiWiFi[0].clientPass));
       if (++n >= WLED_MAX_WIFI_COUNT) break;
     }
   }
 
   JsonObject ap = root["ap"];
-  getStringFromJson(apPass, ap["psk"] , 65);
+  getStringFromJson(apPass, ap["psk"] , sizeof(apPass));
 
   [[maybe_unused]] JsonObject interfaces = root["if"];
 
 #ifndef WLED_DISABLE_MQTT
   JsonObject if_mqtt = interfaces["mqtt"];
-  getStringFromJson(mqttPass, if_mqtt["psk"], 65);
+  getStringFromJson(mqttPass, if_mqtt["psk"], sizeof(mqttPass));
 #endif
 
 #ifndef WLED_DISABLE_HUESYNC
-  getStringFromJson(hueApiKey, interfaces["hue"][F("key")], 47);
+  getStringFromJson(hueApiKey, interfaces["hue"][F("key")], sizeof(hueApiKey));
 #endif
 
-  getStringFromJson(settingsPIN, root["pin"], 5);
+  getStringFromJson(settingsPIN, root["pin"], sizeof(settingsPIN));
   correctPIN = !strlen(settingsPIN);
 
   JsonObject ota = root["ota"];
-  getStringFromJson(otaPass, ota[F("pwd")], 33);
+  getStringFromJson(otaPass, ota[F("pwd")], sizeof(otaPass));
   CJSON(otaLock, ota[F("lock")]);
   CJSON(wifiLock, ota[F("lock-wifi")]);
+#ifdef WLED_ENABLE_AOTA
   CJSON(aOtaEnabled, ota[F("aota")]);
+#endif
 
   releaseJSONBufferLock();
   return true;
@@ -1457,7 +1464,9 @@ void serializeConfigSec() {
   ota[F("pwd")] = otaPass;
   ota[F("lock")] = otaLock;
   ota[F("lock-wifi")] = wifiLock;
+#ifdef WLED_ENABLE_AOTA
   ota[F("aota")] = aOtaEnabled;
+#endif
 
   File f = WLED_FS.open(FPSTR(s_wsec_json), "w");
   if (f) {
