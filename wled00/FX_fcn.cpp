@@ -1532,6 +1532,7 @@ void WS2812FX::service() {
   _isServicing = false;
 }
 
+/*
 // inplace 1D blur
 static void blur1D(CRGBA *src, unsigned len, uint8_t amount, bool smear = false) {
   // shortcuts
@@ -1591,6 +1592,61 @@ static void blur2D(CRGBA *src, unsigned cols, unsigned rows, uint8_t blur_x, uin
         carryover = part;
       }
     }
+  }
+}
+*/
+
+// SIMD & Gaussian-like blur credit @dedehai wled#6064
+// CRGBA conversion @blazoncek
+
+// produces fully opaque averaged color
+static inline CRGBA avg2Floor(const CRGBA &a, const CRGBA &b) {
+  return (a.color32 & b.color32) + (((a.color32 ^ b.color32) & 0xFEFEFEFEu) >> 1); // fast floor((x + y) / 2) without channel unpacking
+}
+// produces fully opaque averaged color
+static inline CRGBA avg2Ceil(const CRGBA &a, const CRGBA &b) {
+  return (a.color32 | b.color32) - (((a.color32 ^ b.color32) & 0xFEFEFEFEu) >> 1); // fast ceil((x + y) / 2)  without channel unpacking
+}
+
+// empirically determined max strength of IIR pass (in forumla: alpha = 255 - ((blur * iirWeight) >> 8); were blur=[0,127])
+static constexpr unsigned iirWeight = 160U;
+
+// Speed optimized in-place Gaussian-like 1D blur: weighted binomial ([1,2,1]/4 max) + symmetric Neumann Fwd/Bwd IIR.
+// @param alpha strength of IIR (176 - 255, 255 == no IIR)
+// @param bwdInit backwards pass init parameter (to remove jumps)
+// @param binomAmt strength of binomial part (255==full binomial; else add half of prev/next average)
+static void blurGaussian(CRGBA *px, unsigned len, unsigned stride, uint8_t alpha, uint8_t bwdInit, uint8_t binomAmt) {
+  // [t/4, 1-t/2, t/4] == blend(cur, avg(prev,next), t/2); at 255 use bias-balanced avg2Ceil(cur, avg2Floor(prev,next))
+  const uint8_t half = (binomAmt + 1) >> 1;
+  const bool fullBinom = (binomAmt == 255);
+  auto binomial = [&](const CRGBA &prev, const CRGBA &cur, const CRGBA &next) {
+    CRGBA avg = avg2Floor(prev, next);
+    return (fullBinom ? avg2Ceil(cur, avg) : cur.blend(avg, half)).setOpacity(cur.a);
+  };
+
+  CRGBA *lastPx = px + (len - 1) * stride;
+  CRGBA  last = *lastPx;  // store last pixel for backward pass
+
+  // forward pass IIR (using weighted binomial smoothing)
+  CRGBA *p = px;
+  CRGBA  prev = *p;
+  CRGBA  cur = *p;
+  CRGBA  s = cur;
+  while (p != lastPx) {
+    CRGBA next = *(p + stride);
+    *p = s.nblend(binomial(prev, cur, next), alpha);
+    prev = cur;
+    cur = next;
+    p += stride;
+  }
+  *p = s.nblend(binomial(prev, cur, cur), alpha);  // last pixel, Neumann edge
+
+  // backward pass: s still holds the forward result of the last pixel, no need to reload it
+  s.nblend(last, (uint8_t)(255-bwdInit));
+  while (true) {
+    *p = s.nblend(*p, alpha);
+    if (p == px) break;
+    p -= stride;
   }
 }
 
@@ -1781,7 +1837,14 @@ void WS2812FX::blendSegment(const Segment &topSegment, uint8_t *_pixelCCT) const
           }
           RotateAndZoom(topSegment.getPixels(), _pixelsN, width/2, height/2, width, height, topSegment._rotatedAngle, topSegment.zoomAmount - 8, topSegment.zoomWrap, topSegment.zoomMirror);
         } else memcpy(_pixelsN, topSegment.getPixels(), width * height * sizeof(CRGBA));
-        if (topSegment.blurAmount) blur2D(_pixelsN, width, height, topSegment.blurAmount, topSegment.blurAmount);
+        //if (topSegment.blurAmount) blur2D(_pixelsN, width, height, topSegment.blurAmount, topSegment.blurAmount);
+        if (topSegment.blurAmount) {
+          const uint8_t binomAmt = (topSegment.blurAmount >= 64) ? 255 : ((topSegment.blurAmount * 255U + 32U) >> 6); // binomial full strength at blurAmount = 64 (linear ramp)
+          const uint8_t alpha = 255U - ((iirWeight * topSegment.blurAmount) >> 8); // IIR alpha: controls strength of IIR
+          const uint8_t bwdInit = ((255U - alpha) * 255U) / (510U - alpha); // jump-free backward-pass at edges
+          if (width  > 1) for (unsigned y = 0; y < height; y++) blurGaussian(_pixelsN + y * width, width,  1,     alpha, bwdInit, binomAmt);
+          if (height > 1) for (unsigned x = 0; x < width; x++)  blurGaussian(_pixelsN + x,         height, width, alpha, bwdInit, binomAmt);
+        }
       }
       // adjust starting position and steps based on Reverse/Transpose
       if (!topSegment.transpose) {
@@ -1829,7 +1892,11 @@ void WS2812FX::blendSegment(const Segment &topSegment, uint8_t *_pixelCCT) const
       if (topSegment.blurAmount) {
         _pixelsN = new CRGBA[length];
         memcpy(_pixelsN, topSegment.getPixels(), length * sizeof(CRGBA));
-        blur1D(_pixelsN, length, topSegment.blurAmount);
+        //blur1D(_pixelsN, length, topSegment.blurAmount);
+        const uint8_t binomAmt = (topSegment.blurAmount >= 64) ? 255 : ((topSegment.blurAmount * 255U + 32U) >> 6); // binomial full strength at blurAmount = 64 (linear ramp)
+        const uint8_t alpha = 255U - ((iirWeight * topSegment.blurAmount) >> 8); // IIR alpha: controls strength of IIR
+        const uint8_t bwdInit = ((255U - alpha) * 255U) / (510U - alpha); // jump-free backward-pass at edges
+        blurGaussian(_pixelsN, length, 1, alpha, bwdInit, binomAmt);
       }
       for (int i = 0; i < length; i++) {
         const CRGBA    c_a = _pixelsN[i];
@@ -1943,8 +2010,6 @@ void WS2812FX::blendSegment(const Segment &topSegment, uint8_t *_pixelCCT) const
     if (zoomOrRotate || topSegment.blurAmount) {
       _pixelsN = new CRGBA[nCols * nRows];
       if (zoomOrRotate) {
-        const int midX = nCols / 2;
-        const int midY = nRows / 2;
         if (topSegment.rotateSpeed != 8) {
           int angle = topSegment._rotatedAngle;
           angle += (topSegment.rotateSpeed-8) * speedAdjust;
@@ -1954,9 +2019,16 @@ void WS2812FX::blendSegment(const Segment &topSegment, uint8_t *_pixelCCT) const
         } else {
           topSegment._rotatedAngle = 0;
         }
-        RotateAndZoom(topSegment.getPixels(), _pixelsN, midX, midY, nCols, nRows, topSegment._rotatedAngle, topSegment.zoomAmount - 8, topSegment.zoomWrap, topSegment.zoomMirror);
+        RotateAndZoom(topSegment.getPixels(), _pixelsN, nCols/2, nRows/2, nCols, nRows, topSegment._rotatedAngle, topSegment.zoomAmount - 8, topSegment.zoomWrap, topSegment.zoomMirror);
       } else memcpy(_pixelsN, topSegment.getPixels(), nCols * nRows * sizeof(CRGBA));
-      if (topSegment.blurAmount) blur2D(_pixelsN, nCols, nRows, topSegment.blurAmount, topSegment.blurAmount);
+      //if (topSegment.blurAmount) blur2D(_pixelsN, nCols, nRows, topSegment.blurAmount, topSegment.blurAmount);
+      if (topSegment.blurAmount) {
+        const uint8_t binomAmt = (topSegment.blurAmount >= 64) ? 255 : (uint8_t)((topSegment.blurAmount * 255U + 32U) >> 6); // binomial full strength at blurAmount = 64 (linear ramp)
+        const uint8_t alpha = 255 - ((iirWeight * topSegment.blurAmount) >> 8); // alpha: controls strength of IIR
+        const uint8_t bwdInit = ((255U - alpha) * 255U) / (510U - alpha); // jump-free backward-pass at edges
+        if (nCols > 1) for (unsigned y = 0; y < nRows; y++) blurGaussian(_pixelsN + y * nCols, nCols, 1,     alpha, bwdInit, binomAmt);
+        if (nRows > 1) for (unsigned x = 0; x < nCols; x++) blurGaussian(_pixelsN + x,         nRows, nCols, alpha, bwdInit, binomAmt);
+      }
     }
     CRGBA *_pixelsO = topSegment.getPixels();
     bool zoomOrRotateO = false;
@@ -1966,8 +2038,6 @@ void WS2812FX::blendSegment(const Segment &topSegment, uint8_t *_pixelCCT) const
       if (zoomOrRotateO || segO->blurAmount) {
         _pixelsO = new CRGBA[oCols * oRows];
         if (zoomOrRotateO) {
-          const int midX = oCols / 2;
-          const int midY = oRows / 2;
           if (segO->rotateSpeed != 8) {
             int angle = segO->_rotatedAngle;
             angle += (segO->rotateSpeed-8) * speedAdjust;
@@ -1977,9 +2047,16 @@ void WS2812FX::blendSegment(const Segment &topSegment, uint8_t *_pixelCCT) const
           } else {
             segO->_rotatedAngle = 0;
           }
-          RotateAndZoom(segO->getPixels(), _pixelsO, midX, midY, oCols, oRows, segO->_rotatedAngle, segO->zoomAmount - 8, segO->zoomWrap, segO->zoomMirror);
+          RotateAndZoom(segO->getPixels(), _pixelsO, oCols/2, oRows/2, oCols, oRows, segO->_rotatedAngle, segO->zoomAmount - 8, segO->zoomWrap, segO->zoomMirror);
         } else memcpy(_pixelsO, segO->getPixels(), oCols * oRows * sizeof(CRGBA));
-        if (segO->blurAmount) blur2D(_pixelsO, oCols, oRows, segO->blurAmount, segO->blurAmount);
+        //if (segO->blurAmount) blur2D(_pixelsO, oCols, oRows, segO->blurAmount, segO->blurAmount);
+        if (segO->blurAmount) {
+          const uint8_t binomAmt = (segO->blurAmount >= 64) ? 255 : (uint8_t)((segO->blurAmount * 255U + 32U) >> 6); // binomial full strength at blurAmount = 64 (linear ramp)
+          const uint8_t alpha = 255 - ((iirWeight * segO->blurAmount) >> 8); // alpha: controls strength of IIR
+          const uint8_t bwdInit = ((255U - alpha) * 255U) / (510U - alpha); // jump-free backward-pass at edges
+          if (oCols > 1) for (unsigned y = 0; y < oRows; y++) blurGaussian(_pixelsO + y * oCols, oCols, 1,     alpha, bwdInit, binomAmt);
+          if (oRows > 1) for (unsigned x = 0; x < oCols; x++) blurGaussian(_pixelsO + x,         oRows, oCols, alpha, bwdInit, binomAmt);
+        }
       }
     }
 
@@ -2107,13 +2184,23 @@ void WS2812FX::blendSegment(const Segment &topSegment, uint8_t *_pixelCCT) const
     if (topSegment.blurAmount) {
       _pixelsN = new CRGBA[nLen];
       memcpy(_pixelsN, topSegment.getPixels(), nLen * sizeof(CRGBA));
-      blur1D(_pixelsN, nLen, topSegment.blurAmount);
+      //blur1D(_pixelsN, nLen, topSegment.blurAmount);
+      // blurAmount = [0,127] -> binomAmt = [0-63:0-251,>=64:255], alpha = [255,179], bwdInit = [0,58]
+      const uint8_t binomAmt = (topSegment.blurAmount >= 64) ? 255 : ((topSegment.blurAmount * 255U + 32U) >> 6); // binomial full strength at blurAmount = 64 (linear ramp)
+      const uint8_t alpha = 255U - ((iirWeight * topSegment.blurAmount) >> 8); // alpha: controls strength of IIR
+      const uint8_t bwdInit = ((255U - alpha) * 255U) / (510U - alpha); // jump-free backward-pass at edges
+      blurGaussian(_pixelsN, nLen, 1, alpha, bwdInit, binomAmt);
     }
     CRGBA *_pixelsO = topSegment.getPixels();
     if (segO && segO->blurAmount) {
       _pixelsO = new CRGBA[oLen];
       memcpy(_pixelsO, segO->getPixels(), oLen * sizeof(CRGBA));
-      blur1D(_pixelsO, oLen, segO->blurAmount);
+      //blur1D(_pixelsO, oLen, segO->blurAmount);
+      // blurAmount = [0,127] -> binomAmt = [0-63:0-251,>=64:255], alpha = [255,179], bwdInit = [0,58]
+      const uint8_t binomAmt = (segO->blurAmount >= 64) ? 255 : ((segO->blurAmount * 255U + 32U) >> 6); // binomial full strength at blurAmount = 64 (linear ramp)
+      const uint8_t alpha = 255U - ((iirWeight * segO->blurAmount) >> 8); // alpha: controls strength of IIR
+      const uint8_t bwdInit = ((255U - alpha) * 255U) / (510U - alpha); // jump-free backward-pass at edges
+      blurGaussian(_pixelsO, oLen, 1, alpha, bwdInit, binomAmt);
     }
 
     // if we blend using "push" style we need to "shift" canvas to left/right/
