@@ -254,7 +254,7 @@ void Segment::blur2D(uint8_t blur_x, uint8_t blur_y, bool smear) const {
         CRGBA part = cur.scale8(seepx); // we are assuming RGBW pixels here as we also want to blur alpha channel
         cur.nscale8(keepx);
         cur += carryover;
-        if (x > 0) (this->*setPixelXY)(x - 1, row, (this->*getPixelXY)(x - 1, row).add(part));
+        if (x > 0) (this->*setPixelXY)(x - 1, row, (this->*getPixelXY)(x - 1, row).nadd(part));
         (this->*setPixelXY)(x, row, cur); // first pixel
         carryover = part;
       }
@@ -270,7 +270,7 @@ void Segment::blur2D(uint8_t blur_x, uint8_t blur_y, bool smear) const {
         CRGBA part = cur.scale8(seepy);
         cur.nscale8(keepy);
         cur += carryover;
-        if (y > 0) (this->*setPixelXY)(col, y - 1, (this->*getPixelXY)(col, y - 1).add(part));
+        if (y > 0) (this->*setPixelXY)(col, y - 1, (this->*getPixelXY)(col, y - 1).nadd(part));
         (this->*setPixelXY)(col, y, cur); // first pixel
         carryover = part;
       }
@@ -280,15 +280,22 @@ void Segment::blur2D(uint8_t blur_x, uint8_t blur_y, bool smear) const {
 
 /*
 // 2D Box blur
-void Segment::box_blur(unsigned radius, bool smear) {
+void Segment::box_blur(unsigned radius) {
   if (!isActive() || radius == 0) return; // not active
   if (radius > 3) radius = 3;
+
+  // support bufferless segment
+  void  (Segment::*setPixelXY)(unsigned, unsigned, const CRGBA&) const = pixels ? &Segment::setPixelColorXYRaw : &Segment::setStripPixelColorXY;
+  CRGBA (Segment::*getPixelXY)(unsigned, unsigned) const               = pixels ? &Segment::getPixelColorXYRaw : &Segment::getPixelColorXY;
+
   const unsigned d = (1 + 2*radius) * (1 + 2*radius); // averaging divisor
   const unsigned cols = vWidth();
   const unsigned rows = vHeight();
-  uint16_t *tmpRSum = new uint16_t[cols*rows];
-  uint16_t *tmpGSum = new uint16_t[cols*rows];
-  uint16_t *tmpBSum = new uint16_t[cols*rows];
+
+  uint16_t *tmpRSum = (uint16_t*)d_malloc(sizeof(uint16_t)*cols*rows);
+  uint16_t *tmpGSum = (uint16_t*)d_malloc(sizeof(uint16_t)*cols*rows);
+  uint16_t *tmpBSum = (uint16_t*)d_malloc(sizeof(uint16_t)*cols*rows);
+
   // fill summed-area table (https://en.wikipedia.org/wiki/Summed-area_table)
   for (unsigned x = 0; x < cols; x++) {
     unsigned rS, gS, bS;
@@ -306,7 +313,7 @@ void Segment::box_blur(unsigned radius, bool smear) {
         tmpGSum[index] = 0;
         tmpBSum[index] = 0;
       }
-      CRGBA c = getPixelColorXYRaw(x, y);
+      CRGBA c = (this->*getPixelXY)(x, y);
       rS += c.r;
       gS += c.g;
       bS += c.b;
@@ -337,12 +344,12 @@ void Segment::box_blur(unsigned radius, bool smear) {
       unsigned r = tmpRSum[D] + tmpRSum[A] - tmpRSum[C] - tmpRSum[B];
       unsigned g = tmpGSum[D] + tmpGSum[A] - tmpGSum[C] - tmpGSum[B];
       unsigned b = tmpBSum[D] + tmpBSum[A] - tmpBSum[C] - tmpBSum[B];
-      setPixelColorXY(x, y, CRGBA(r/d, g/d, b/d));
+      (this->*setPixelXY)(x, y, CRGBA(r/d, g/d, b/d));
     }
   }
-  delete[] tmpRSum;
-  delete[] tmpGSum;
-  delete[] tmpBSum;
+  d_free(tmpBSum);
+  d_free(tmpGSum);
+  d_free(tmpRSum);
 }
 */
 

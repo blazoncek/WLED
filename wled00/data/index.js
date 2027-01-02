@@ -821,10 +821,18 @@ function populateSegments(s)
 							`<td><label class="check revchkl">Mirror<input type="checkbox" id="seg${i}zM" onchange="setSegProp(${i},'zM')" ${inst.zW?(inst.zM?"checked":""):"disabled"}><span class="checkmark"></span></label></td>`+
 						`</tr></table>`+
 					`</div>`;
+		let blur = `<div id="segbl${i}" class="lbl-l">`+
+						`Blur<br>`+
+						`<div class="sliderwrap il" title="Blur amount">`+
+							`<input id="seg${i}bA" class="noslide" onchange="setSegProp(${i},'bA')" oninput="updateTrail(this)" max="127" min="0" type="range" value="${inst.bA}" />`+
+							`<div class="sliderdisplay"></div>`+
+						`</div>`+
+					`</div>`;
 		let staX = inst.start;
 		let stoX = inst.stop;
 		let staY = inst.startY;
 		let stoY = inst.stopY;
+		let len  = (stoX - staX) * (stoY - staY);
 		let isMSeg = isM && staX<mw*mh; // 2D matrix segment
 		let rvXck = `<label class="check revchkl">Reverse ${isM?'':'direction'}<input type="checkbox" id="seg${i}rev" onchange="setSegProp(${i},'rev')" ${inst.rev?"checked":""}><span class="checkmark"></span></label>`;
 		let miXck = `<label class="check revchkl">Mirror<input type="checkbox" id="seg${i}mi" onchange="setSegProp(${i},'mi')" ${inst.mi?"checked":""}><span class="checkmark"></span></label>`;
@@ -914,10 +922,8 @@ function populateSegments(s)
 					`</tr>`+
 					`</table>`+
 					`<div class="h bp" id="seg${i}len"></div>`+
-					blend +
-					(!isMSeg ? rvXck : '') +
-					(isMSeg&&stoY-staY>1&&stoX-staX>1 ? map2D : '') +
-					(isMSeg?zoom:'')+
+					blend + (isMSeg && stoY - staY > 1 && stoX - staX > 1 ? map2D : '') +
+					(len > 1 ? blur : '') + (isMSeg ? zoom : rvXck) +
 					`<label class="check revchkl" id="seg${i}lbtm">`+
 						(isMSeg?'Transpose':'Mirror effect') + (isMSeg ?
 						'<input type="checkbox" id="seg'+i+'tp" onchange="setSegProp('+i+',\'tp\')" '+(inst.tp?"checked":"")+'>':
@@ -943,6 +949,7 @@ function populateSegments(s)
 		updateTrail(gId(`seg${i}bri`));
 		let r = gId(`seg${i}rS`); if (r) updateTrail(r);
 		let z = gId(`seg${i}zA`); if (z) updateTrail(z);
+		let b = gId(`seg${i}bA`); if (b) updateTrail(b);
 		gId(`segr${i}`).classList.add("hide");
 	}
 	if (segCount == 1) {
@@ -2357,63 +2364,7 @@ function setSegProp(s,p)
 	var obj = {"seg": {"id": s, [p]: val}};
 	requestJson(obj);
 }
-/*
-function setRev(s)
-{
-	var rev = gId(`seg${s}rev`).checked;
-	var obj = {"seg": {"id": s, "rev": rev}};
-	requestJson(obj);
-}
 
-function setRevY(s)
-{
-	var rev = gId(`seg${s}rY`).checked;
-	var obj = {"seg": {"id": s, "rY": rev}};
-	requestJson(obj);
-}
-
-function setMi(s)
-{
-	var mi = gId(`seg${s}mi`).checked;
-	var obj = {"seg": {"id": s, "mi": mi}};
-	requestJson(obj);
-}
-
-function setMiY(s)
-{
-	var mi = gId(`seg${s}mY`).checked;
-	var obj = {"seg": {"id": s, "mY": mi}};
-	requestJson(obj);
-}
-
-function setM12(s)
-{
-	var value = parseInt(gId(`seg${s}m12`).value);
-	var obj = {"seg": {"id": s, "m12": value}};
-	requestJson(obj);
-}
-
-function setSi(s)
-{
-	var value = parseInt(gId(`seg${s}si`).value);
-	var obj = {"seg": {"id": s, "si": value}};
-	requestJson(obj);
-}
-
-function setBm(s)
-{
-	var value = parseInt(gId(`seg${s}bm`).value);
-	var obj = {"seg": {"id": s, "bm": value}};
-	requestJson(obj);
-}
-
-function setTp(s)
-{
-	var tp = gId(`seg${s}tp`).checked;
-	var obj = {"seg": {"id": s, "tp": tp}};
-	requestJson(obj);
-}
-*/
 function setGrp(s, g)
 {
 	event.preventDefault();
@@ -2421,32 +2372,14 @@ function setGrp(s, g)
 	var obj = {"seg": {"id": s, "set": g}};
 	requestJson(obj);
 }
-/*
-function setZoom(s)
-{
-	var obj = {"seg": {"id": s, "zA": parseInt(gId(`seg${s}za`).value)}};
-	requestJson(obj);
-}
 
-function setRotation(s)
-{
-	var obj = {"seg": {"id": s, "rS": parseInt(gId(`seg${s}rs`).value)}};
-	requestJson(obj);
-}
-*/
 function setSegPwr(s)
 {
 	var pwr = gId(`seg${s}pwr`).classList.contains('act');
 	var obj = {"seg": {"id": s, "on": !pwr}};
 	requestJson(obj);
 }
-/*
-function setSegBri(s)
-{
-	var obj = {"seg": {"id": s, "bri": parseInt(gId(`seg${s}bri`).value)}};
-	requestJson(obj);
-}
-*/
+
 function tglFreeze(s=null)
 {
 	var obj = {"seg": {"frz": "t"}}; // toggle
@@ -3142,6 +3075,10 @@ function expand(i)
 		}
 	} else {
 		s.classList.toggle('expanded');
+		gId("segutil").classList.add("staybot");
+		gId("segcont").childNodes.forEach(e=>{
+			if (e.classList.contains("expanded")) gId("segutil").classList.remove("staybot");
+		})
 	}
 
 	s.scrollIntoView({

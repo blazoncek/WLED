@@ -145,6 +145,7 @@ static bool deserializeSegment(JsonObject elem, byte it, byte presetId)
     segPar.check2 = getBoolVal(elem["o2"], segPar.check2);
     segPar.check3 = getBoolVal(elem["o3"], segPar.check3);
     getVal(elem["bm"], segPar.blendMode, 0, BLEND_MODE_COUNT-1);
+    getVal(elem["bA"], segPar.blurAmount, 0, 127);
 
     if (len > 0) {
       // offset only makes sense on 1D segments
@@ -575,6 +576,7 @@ static void serializeSegment(JsonObject& root, const Segment& seg, byte id, bool
   root["zA"]  = seg.zoomAmount;
   root["zW"]  = seg.zoomWrap;
   root["zM"]  = seg.zoomMirror;
+  root["bA"]  = seg.blurAmount;
 }
 
 void serializeState(JsonObject root, bool forPreset, bool includeBri, bool segmentBounds, bool selectedSegmentsOnly)

@@ -471,6 +471,7 @@ class Segment {
         uint8_t zoomAmount  : 4;  // zoom amount (0-15)
         uint8_t rotateSpeed : 4;  // rotation speed (0-15)
       };
+      uint8_t blurAmount;         // limited to 127
       bool modeDefaults;
 
       //Parameters() { memset(this, 0, sizeof(*this)); }  // "clear everything" constructor
@@ -501,6 +502,7 @@ class Segment {
         blendMode = seg.blendMode;
         zoomAmount = seg.zoomAmount;
         rotateSpeed = seg.rotateSpeed;
+        blurAmount = seg.blurAmount;
         modeDefaults = false;
       }
       uint8_t differsFrom(const Segment& b) const {
@@ -526,6 +528,7 @@ class Segment {
         if (blendMode != b.blendMode)     d |= SEG_DIFFERS_OPT;
         if (zoomAmount != b.zoomAmount)   d |= SEG_DIFFERS_OPT;
         if (rotateSpeed != b.rotateSpeed) d |= SEG_DIFFERS_OPT;
+        if (blurAmount != b.blurAmount)   d |= SEG_DIFFERS_OPT;
         //bit pattern: (msb first)
         // [set:2,] rotate:1, zoom:1, mapping:3, transposed, mirrorY, reverseY, [reset,] paused, mirrored, on, reverse, [selected]
         if ((options & 0b0011111111011110U) != (b.options & 0b0011111111011110U)) d |= SEG_DIFFERS_OPT; // ignore "set", "reset" and "selected"
@@ -624,6 +627,7 @@ class Segment {
       uint8_t zoomAmount    : 4;  // zoom amount (0-15)
       uint8_t rotateSpeed   : 4;  // rotation speed (0-15)
     };
+    uint8_t blurAmount;           // limited to 127 in UI
 
     static uint16_t maxWidth, maxHeight;  // these define matrix width & height (max. segment dimensions)
 
@@ -801,13 +805,8 @@ class Segment {
     inline void setPixelColor(unsigned n, byte r, byte g, byte b, byte w = 0) const { setPixelColor(n, CRGBA(r,g,b)); }
     inline void setRawPixelColor(unsigned i, CRGBA col) const                       { if (i < length()) setPixelColorRaw(i, col); }
     // 1D support functions (some implement 2D as well)
-    #ifdef WLED_DISABLE_2D
-    inline void blur(uint8_t amount, bool smear = false) const { blur1D(amount, smear); }
-    #else
     void blur(uint8_t amount, bool smear = false) const;
-    #endif
-    void blur1D(uint8_t amount, bool smear = false) const;
-    void clear() const { fill(CRGBA(0,0,0,0)); } // clear segment
+    void clear() const { fill({0,0,0,0}); } // clear segment
     void fill(CRGBA c) const;
     void fade_out(uint8_t r) const;
     void fadeToSecondaryBy(uint8_t fadeBy) const;
@@ -844,7 +843,7 @@ class Segment {
     // 2D support functions
     inline void blurCols(uint8_t blur_amount, bool smear = false) const                     { blur2D(0, blur_amount, smear); } // blur all columns (50% faster than full 2D blur)
     inline void blurRows(uint8_t blur_amount, bool smear = false) const                     { blur2D(blur_amount, 0, smear); } // blur all rows (50% faster than full 2D blur)
-    //void box_blur(unsigned r = 1U, bool smear = false); // 2D box blur
+    void box_blur(unsigned r = 1U); // 2D box blur
     void blur2D(uint8_t blur_x, uint8_t blur_y, bool smear = false) const;
     void moveX(int delta, bool wrap = false) const;
     void moveY(int delta, bool wrap = false) const;

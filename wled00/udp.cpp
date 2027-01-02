@@ -4,7 +4,7 @@
  * UDP sync notifier / Realtime / Hyperion / TPM2.NET
  */
 
-#define UDP_SEG_SIZE 38
+#define UDP_SEG_SIZE 39
 #define UDP_SEG_OFFSET 41
 #define NOTIFY_PACKET_SIZE (UDP_SEG_OFFSET+(WS2812FX::getMaxSegments()*UDP_SEG_SIZE)+0)
 #define UDP_IN_MAXSIZE 1472
@@ -53,8 +53,8 @@ void notify(byte callMode, bool followUp)
   //3: supports FX intensity, 24 byte packet 4: supports transitionDelay 5: sup palette
   //6: supports timebase syncing, 29 byte packet 7: supports tertiary color 8: supports sys time sync, 36 byte packet
   //9: supports sync groups, 37 byte packet 10: supports CCT, 39 byte packet 11: per segment options, variable packet length (40+WS2812FX::getMaxSegments()*3)
-  //12: enhanced effect sliders, 2D & mapping options, 13: segment rotation and zooming
-  udpOut[11] = 13;
+  //12: enhanced effect sliders, 2D & mapping options, 13: segment rotation and zooming, 14: segment blur
+  udpOut[11] = 14;
   col = mainseg.colors[1].color32;
   udpOut[12] = R(col);
   udpOut[13] = G(col);
@@ -142,6 +142,7 @@ void notify(byte callMode, bool followUp)
     udpOut[35+ofs] = selseg.stopY & 0xFF;
     udpOut[36+ofs] = selseg.zoomAmount;
     udpOut[37+ofs] = selseg.rotateSpeed;
+    udpOut[38+ofs] = selseg.blurAmount;
     ++s;
   }
   udpOut[39] = s; // count actual stored segments
@@ -377,6 +378,9 @@ static void parseNotifyPacket(const uint8_t *udpIn, size_t packetSize = NOTIFY_P
         if (version > 12) {
           selseg.zoomAmount  = udpIn[36+ofs] & 0x0F;
           selseg.rotateSpeed = udpIn[37+ofs] & 0x0F;
+        }
+        if (version > 13) {
+          selseg.blurAmount  = udpIn[38+ofs] & 0x7F;
         }
       }
       strip.suspend().waitForIt(); //should not be needed as UDP handling is not done in ISR callbacks but still added "just in case"

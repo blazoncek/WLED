@@ -1499,7 +1499,7 @@ static uint16_t mode_2DSwirl() {
 
   const uint8_t borderWidth = 2;
 
-  SEGMENT.blur(SEGMENT.custom1);
+  SEGMENT.blur2D(SEGMENT.custom1, SEGMENT.custom1);
 
   int  i = beatsin8_t( 27*SEGMENT.speed/255, borderWidth, cols - borderWidth);
   int  j = beatsin8_t( 41*SEGMENT.speed/255, borderWidth, rows - borderWidth);
@@ -1542,7 +1542,7 @@ static uint16_t mode_2DWaverly() {
       SEGMENT.addPixelColorXY((cols - 1) - i, (rows - 1) - j, ColorFromPalette(SEGPALETTE, map(j, 0, thisMax, 250, 0), 255, LINEARBLEND));
     }
   }
-  if (SEGMENT.check3) SEGMENT.blur(16, cols*rows < 100);
+  if (SEGMENT.check3) SEGMENT.blur2D(16, 16, cols*rows < 100);
 
   return FRAMETIME;
 } // mode_2DWaverly()

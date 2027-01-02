@@ -79,6 +79,7 @@ Segment::Segment(uint16_t sStart, uint16_t sStop, uint16_t sStartY, uint16_t sSt
 , blendMode(0)    // top blend mode
 , zoomAmount(8)   // no zoom
 , rotateSpeed(8)  // no rotation
+, blurAmount(0)   // no bluring
 , _dataLen(0)
 , _default_palette(6) // PartyColors
 , _capabilities(0)
@@ -212,10 +213,11 @@ void Segment::apply(const Segment::Parameters &p) {
     check1 = p.check1;
     check2 = p.check2;
     check3 = p.check3;
-    blendMode = p.blendMode;
-    zoomAmount = p.zoomAmount;
-    rotateSpeed = p.rotateSpeed;
   }
+  blendMode = p.blendMode;
+  zoomAmount = p.zoomAmount;
+  rotateSpeed = p.rotateSpeed;
+  blurAmount = p.blurAmount;
 }
 
 // allocates effect data buffer on heap and initialises (erases) it
@@ -1190,55 +1192,38 @@ void Segment::fill(CRGBA c) const {
 }
 
 // formula that converts linear rate into parabolic/non-linear, keeping 0 and 255
-inline static uint8_t getMappedRate(uint8_t rate) { return ((int)rate*rate*240 + 255*(255 - rate)) / 61200; }
+inline static constexpr uint8_t getMappedRate(uint8_t rate) { return ((int)rate*rate*240 + 255*(255 - rate)) / 61200; }
 
-/*
- * fade out function, higher rate = quicker fade
- * fading is highly dependant on frame rate (higher frame rates, faster fading)
- * each frame will fade at max 9% or as little as 0.8%
- */
+// fade out function, higher rate = quicker fade (applies to all pixels in segment, does not respect virtual strips)
+// fading is highly dependant on frame rate (higher frame rates, faster fading)
+// each frame will fade at max 9% or as little as 0.8%
 void Segment::fade_out(uint8_t rate) const {
   if (!isActive()) return; // not active
   const uint8_t mappedRate = 256 / (((256-rate) >> 1) + 1) - 1; // range [0, 255] extremely non-linear
-  // always fade all pixels (blending will take care of grouping, spacing and clipping)
-  if (pixels) {
-    for (unsigned j = 0; j < length(); j++) {
-      CRGBA color = getPixelColorRaw(j);
-      if (color == colors[1]) continue;   // already at target color
-      //color.nblend(colors[1], mappedRate);
-      for (int i = 0; i < 4; i ++) {
-        uint8_t c2 = colors[1].raw[i];    // get background channel
-        uint8_t c1 = color[i];            // get foreground channel
-        // we can't use bitshift since we are using int
-        int delta = (c2 - c1) * mappedRate / 256;
-        // if fade isn't complete, make sure delta is at least 1 (fixes rounding issues)
-        if (delta == 0) delta += (c2 == c1) ? 0 : (c2 > c1) ? 1 : -1;
-        // stuff new value back into color
-        color[i] = constrain(c1 + delta, 0, 255);
-      }
-      setPixelColorRaw(j, color);
+
+  // support bufferless segment
+  void  (Segment::*setPixel)(unsigned, const CRGBA&) const = pixels ? &Segment::setPixelColorRaw : &Segment::setStripPixelColor;
+  CRGBA (Segment::*getPixel)(unsigned) const               = pixels ? &Segment::getPixelColorRaw : &Segment::getPixelColor;
+
+  for (unsigned j = 0; j < length(); j++) {
+    CRGBA color = (this->*getPixel)(j);
+    if (color == colors[1]) continue;   // already at target color
+    //color.nblend(colors[1], mappedRate);
+    for (int i = 0; i < 4; i ++) {
+      uint8_t c2 = colors[1].raw[i];    // get background channel
+      uint8_t c1 = color[i];            // get foreground channel
+      // we can't use bitshift since we are using int
+      int delta = (c2 - c1) * mappedRate / 256;
+      // if fade isn't complete, make sure delta is at least 1 (fixes rounding issues)
+      if (delta == 0) delta += (c2 == c1) ? 0 : (c2 > c1) ? 1 : -1;
+      // stuff new value back into color
+      color[i] = constrain(c1 + delta, 0, 255);
     }
-  } else {
-    for (unsigned j = 0; j < length(); j++) {
-      CRGBA color = strip.getPixelColor(start + j);
-      if (color == colors[1]) continue;   // already at target color
-      //color.nblend(colors[1], mappedRate);
-      for (int i = 0; i < 4; i ++) {
-        uint8_t c2 = colors[1].raw[i];    // get background channel
-        uint8_t c1 = color[i];            // get foreground channel
-        // we can't use bitshift since we are using int
-        int delta = (c2 - c1) * mappedRate / 256;
-        // if fade isn't complete, make sure delta is at least 1 (fixes rounding issues)
-        if (delta == 0) delta += (c2 == c1) ? 0 : (c2 > c1) ? 1 : -1;
-        // stuff new value back into color
-        color[i] = constrain(c1 + delta, 0, 255);
-      }
-      setStripPixelColor(j, color);
-    }
+    (this->*setPixel)(j, color);
   }
 }
 
-// fades all pixels to secondary color
+// fades all pixels to secondary color (applies to all pixels in segment, does not respect virtual strips)
 void Segment::fadeToSecondaryBy(uint8_t fadeBy) const {
   if (!isActive() || fadeBy == 0) return;   // optimization - no scaling to apply
   // always fade all pixels (blending will take care of grouping, spacing and clipping)
@@ -1247,70 +1232,46 @@ void Segment::fadeToSecondaryBy(uint8_t fadeBy) const {
   else        for (unsigned i = 0; i < length(); i++) setStripPixelColor(i, getPixelColor(i).nblend(colors[1], mappedFade));
 }
 
-// fades all pixels to black using nscale8()
+// fades all pixels to black using nscale8() (applies to all pixels in segment, does not respect virtual strips)
 // fading is highly dependant on frame rate (higher frame rates, faster fading)
 void Segment::fadeToBlackBy(uint8_t fadeBy) const {
   if (!isActive() || fadeBy == 0) return;   // optimization - no scaling to apply
   // always fade all pixels (blending will take care of grouping, spacing and clipping)
   uint8_t scale = 255 - fadeBy; // slight optimization
-  if (pixels) for (unsigned i = 0; i < length(); i++) setPixelColorRaw(i, getPixelColorRaw(i).nscale8_video(scale)); // will not fade white channel
-  else        for (unsigned i = 0; i < length(); i++) setStripPixelColor(i, getPixelColor(i).nscale8_video(scale)); // will not fade white channel
+  if (pixels) for (unsigned i = 0; i < length(); i++) setPixelColorRaw(i, getPixelColorRaw(i).nscale8(scale)); // will not fade white channel
+  else        for (unsigned i = 0; i < length(); i++) setStripPixelColor(i, getPixelColor(i).nscale8(scale)); // will not fade white channel
 }
 
-// fades all pixels to transparent
+// fades all pixels to transparent (applies to all pixels in segment, does not respect virtual strips)
 // fading is highly dependant on frame rate (higher frame rates, faster fading)
 void Segment::fadeOut(uint8_t fadeBy) const {
   if (!isActive() || fadeBy == 0 || hasWhite()) return;   // optimization - no scaling to apply
   // always fade all pixels (blending will take care of grouping, spacing and clipping)
   const uint8_t mappedFade = getMappedRate(fadeBy); // range [0, 255] non-linear; to behave more like fade_out()
-  if (pixels) for (unsigned i = 0; i < length(); i++) setPixelColorRaw(i, getPixelColorRaw(i).nfadeOut(mappedFade));
-  else        for (unsigned i = 0; i < length(); i++) setStripPixelColor(i, getPixelColor(i).nfadeOut(mappedFade));
+  if (pixels) for (unsigned i = 0; i < length(); i++) setPixelColorRaw(i, getPixelColorRaw(i).nfadeOut(mappedFade)); // only fades alpha channel
+  else        for (unsigned i = 0; i < length(); i++) setStripPixelColor(i, getPixelColor(i).nfadeOut(mappedFade)); // only fades alpha channel
 }
 
-/*
- * blurs segment content, source: FastLED colorutils.cpp
- * Note: for blur_amount > 215 this function does not work properly (creates alternating pattern)
- */
-#ifndef WLED_DISABLE_2D
+// blurs 1D segment content, source: FastLED colorutils.cpp (applies to all pixels in segment, does not respect virtual strips)
+// Note: for blur_amount > 215 this function does not work properly (creates alternating pattern)
 void Segment::blur(uint8_t blur_amount, bool smear) const {
-  if (is2D()) {
-    // compatibility with 2D
-    blur2D(blur_amount, blur_amount, smear); // symmetrical 2D blur
-    //box_blur(map(blur_amount,1,255,1,3), smear);
-  } else
-    // 1D blur
-    blur1D(blur_amount, smear);
-}
-#endif
-
-void Segment::blur1D(uint8_t blur_amount, bool smear) const {
   if (!isActive() || blur_amount == 0) return; // optimization: 0 means "don't blur"
+
+  // support bufferless segment
+  void  (Segment::*setPixel)(unsigned, const CRGBA&) const = pixels ? &Segment::setPixelColorRaw : &Segment::setStripPixelColor;
+  CRGBA (Segment::*getPixel)(unsigned) const               = pixels ? &Segment::getPixelColorRaw : &Segment::getPixelColor;
+
   uint8_t keep = smear ? 255 : 255 - blur_amount;
   uint8_t seep = blur_amount >> (1 + smear);
-  unsigned vlength = Segment::vLength();
-  CRGBA carryover(BLACK);
-  // we can use get/setPixelColorRaw() and vLength() since is2D() handles possible 1D->2D mapping (blurs entire 2D segment)
-  // we will also blur alpha channel if we have RGB only strip
-  if (pixels) {
-    for (unsigned i = 0; i < vlength; i++) {
-      CRGBA cur = getPixelColorRaw(i);
-      CRGBA part = cur.scale8(seep);
-      cur.nscale8(keep);
-      cur += carryover;
-      if (i > 0) setPixelColorRaw(i - 1, getPixelColorRaw(i - 1).nadd(part));
-      setPixelColorRaw(i, cur); // first pixel
-      carryover = part;
-    }
-  } else {
-    for (unsigned i = 0; i < vlength; i++) {
-      CRGBA cur = strip.getPixelColor(start + i);
-      CRGBA part = cur.scale8(seep);
-      cur.nscale8(keep);
-      cur += carryover;
-      if (i > 0) setStripPixelColor(i - 1, getPixelColor(i - 1).nadd(part));
-      setStripPixelColor(i, cur); // first pixel
-      carryover = part;
-    }
+  CRGBA carryover{0,0,0,0};
+  for (unsigned i = 0; i < length(); i++) {
+    CRGBA cur = (this->*getPixel)(i);
+    CRGBA part = cur.scale8(seep);
+    cur.nscale8(keep);
+    cur += carryover;
+    if (i > 0) (this->*setPixel)(i - 1, (this->*getPixel)(i - 1).nadd(part));
+    (this->*setPixel)(i, cur); // first pixel
+    carryover = part;
   }
 }
 
@@ -1571,6 +1532,68 @@ void WS2812FX::service() {
   _isServicing = false;
 }
 
+// inplace 1D blur
+static void blur1D(CRGBA *src, unsigned len, uint8_t amount, bool smear = false) {
+  // shortcuts
+  auto getPixel = [&](unsigned x) { return src[x]; };
+  auto setPixel = [&](unsigned x, const CRGBA &c) { src[x] = c; };
+
+  if (amount) {
+    const uint8_t keepx = smear ? 255 : 255 - amount;
+    const uint8_t seepx = amount >> (1 + smear);
+    CRGBA carryover{0,0,0,0};
+    for (unsigned x = 0; x < len; x++) {
+      CRGBA cur{getPixel(x)};
+      CRGBA part{cur.scale8(seepx)}; // we are assuming RGBW pixels here as we also want to blur alpha channel
+      cur.nscale8(keepx);
+      cur += carryover;
+      if (x > 0) setPixel(x - 1, getPixel(x - 1).nadd(part));
+      setPixel(x, cur); // first pixel
+      carryover = part;
+    }
+  }
+}
+
+// inplace 2D blur, can be asymmetrical
+static void blur2D(CRGBA *src, unsigned cols, unsigned rows, uint8_t blur_x, uint8_t blur_y, bool smear = false) {
+  // shortcuts
+  auto getPixelXY = [&](unsigned x, unsigned y) { return src[x + y * cols]; };
+  auto setPixelXY = [&](unsigned x, unsigned y, const CRGBA &c) { src[x + y * cols] = c; };
+
+  if (blur_x) {
+    const uint8_t keepx = smear ? 255 : 255 - blur_x;
+    const uint8_t seepx = blur_x >> (1 + smear);
+    for (unsigned row = 0; row < rows; row++) { // blur rows (x direction)
+      CRGBA carryover{0,0,0,0};
+      for (unsigned x = 0; x < cols; x++) {
+        CRGBA cur{getPixelXY(x, row)};
+        CRGBA part{cur.scale8(seepx)}; // we are assuming RGBW pixels here as we also want to blur alpha channel
+        cur.nscale8(keepx);
+        cur += carryover;
+        if (x > 0) setPixelXY(x - 1, row, getPixelXY(x - 1, row).nadd(part));
+        setPixelXY(x, row, cur); // first pixel
+        carryover = part;
+      }
+    }
+  }
+  if (blur_y) {
+    const uint8_t keepy = smear ? 255 : 255 - blur_y;
+    const uint8_t seepy = blur_y >> (1 + smear);
+    for (unsigned col = 0; col < cols; col++) {
+      CRGBA carryover{0,0,0,0};
+      for (unsigned y = 0; y < rows; y++) {
+        CRGBA cur{getPixelXY(col, y)};
+        CRGBA part{cur.scale8(seepy)};
+        cur.nscale8(keepy);
+        cur += carryover;
+        if (y > 0) setPixelXY(col, y - 1, getPixelXY(col, y - 1).nadd(part));
+        setPixelXY(col, y, cur); // first pixel
+        carryover = part;
+      }
+    }
+  }
+}
+
 // https://en.wikipedia.org/wiki/Blend_modes but using a for top layer & b for bottom layer
 static uint8_t _top       (uint8_t a, uint8_t b) { return a; } // not really used, but implemented for completeness
 static uint8_t _bottom    (uint8_t a, uint8_t b) { return b; } // not really used, but implemented for completeness
@@ -1743,18 +1766,22 @@ void WS2812FX::blendSegment(const Segment &topSegment, uint8_t *_pixelCCT) const
     if (isMatrix && stopIndx <= matrixSize && !_pixelCCT) {
       // support for segment zooming and rotation (relatively little impact if used)
       CRGBA *_pixelsN = topSegment.getPixels();
-      if (topSegment.rotateSpeed != 8 || topSegment.zoomAmount != 8) {
-        _pixelsN = new CRGBA[width * height]; // be careful to delete[] later
-        if (topSegment.rotateSpeed != 8) {
-          int angle = topSegment._rotatedAngle;
-          angle += (topSegment.rotateSpeed-8) * speedAdjust;
-          while (angle < 0) angle += 3600;
-          while (angle >= 3600) angle -= 3600;
-          topSegment._rotatedAngle = angle;
-        } else {
-          topSegment._rotatedAngle = 0;
-        }
-        RotateAndZoom(topSegment.getPixels(), _pixelsN, width/2, height/2, width, height, topSegment._rotatedAngle, topSegment.zoomAmount - 8, topSegment.zoomWrap, topSegment.zoomMirror);
+      const bool zoomOrRotate = topSegment.rotateSpeed != 8 || topSegment.zoomAmount != 8;
+      if (zoomOrRotate || topSegment.blurAmount) {
+        _pixelsN = new CRGBA[width * height];
+        if (zoomOrRotate) {
+          if (topSegment.rotateSpeed != 8) {
+            int angle = topSegment._rotatedAngle;
+            angle += (topSegment.rotateSpeed-8) * speedAdjust;
+            while (angle < 0) angle += 3600;
+            while (angle >= 3600) angle -= 3600;
+            topSegment._rotatedAngle = angle;
+          } else {
+            topSegment._rotatedAngle = 0;
+          }
+          RotateAndZoom(topSegment.getPixels(), _pixelsN, width/2, height/2, width, height, topSegment._rotatedAngle, topSegment.zoomAmount - 8, topSegment.zoomWrap, topSegment.zoomMirror);
+        } else memcpy(_pixelsN, topSegment.getPixels(), width * height * sizeof(CRGBA));
+        if (topSegment.blurAmount) blur2D(_pixelsN, width, height, topSegment.blurAmount, topSegment.blurAmount);
       }
       // adjust starting position and steps based on Reverse/Transpose
       if (!topSegment.transpose) {
@@ -1790,7 +1817,7 @@ void WS2812FX::blendSegment(const Segment &topSegment, uint8_t *_pixelCCT) const
           }
         }
       }
-      if (topSegment.rotateSpeed != 8 || topSegment.zoomAmount != 8) delete[] _pixelsN;
+      if (zoomOrRotate || topSegment.blurAmount) delete[] _pixelsN;
       return;
     } else
   #endif
@@ -1798,8 +1825,14 @@ void WS2812FX::blendSegment(const Segment &topSegment, uint8_t *_pixelCCT) const
       // 1D fast path, include CCT as it is more common on 1D setups
       int start = topSegment.start;
       int off   = topSegment.offset;
+      CRGBA *_pixelsN = topSegment.getPixels();
+      if (topSegment.blurAmount) {
+        _pixelsN = new CRGBA[length];
+        memcpy(_pixelsN, topSegment.getPixels(), length * sizeof(CRGBA));
+        blur1D(_pixelsN, length, topSegment.blurAmount);
+      }
       for (int i = 0; i < length; i++) {
-        const CRGBA    c_a = topSegment.getPixelColorRaw(i);
+        const CRGBA    c_a = _pixelsN[i];
         const unsigned o   = hasWhite ? opacity : (opacity * (c_a.a + 1)) >> 8; // combine segment opacity with pixel opacity (c_a.a is alpha channel)
         const uint32_t c   = hasWhite ? c_a.color32 : c_a.color32 & 0xFFFFFF;
         int p = topSegment.reverse ? (length - i - 1) : i;
@@ -1808,6 +1841,7 @@ void WS2812FX::blendSegment(const Segment &topSegment, uint8_t *_pixelCCT) const
         _pixels[idx] = color_blend(_pixels[idx], blend(c, _pixels[idx]), o);
         if (_pixelCCT) _pixelCCT[idx] = cct;
       }
+      if (topSegment.blurAmount) delete[] _pixelsN;
       return;
     }
   }
@@ -1905,38 +1939,47 @@ void WS2812FX::blendSegment(const Segment &topSegment, uint8_t *_pixelCCT) const
     };
 
     CRGBA *_pixelsN = topSegment.getPixels();
-    if (topSegment.rotateSpeed != 8 || topSegment.zoomAmount != 8) {
+    const bool zoomOrRotate = topSegment.rotateSpeed != 8 || topSegment.zoomAmount != 8;
+    if (zoomOrRotate || topSegment.blurAmount) {
       _pixelsN = new CRGBA[nCols * nRows];
-      const int midX = nCols / 2;
-      const int midY = nRows / 2;
-      if (topSegment.rotateSpeed != 8) {
-        int angle = topSegment._rotatedAngle;
-        angle += (topSegment.rotateSpeed-8) * speedAdjust;
-        while (angle < 0) angle += 3600;
-        while (angle >= 3600) angle -= 3600;
-        topSegment._rotatedAngle = angle;
-      } else {
-        topSegment._rotatedAngle = 0;
-      }
-      RotateAndZoom(topSegment.getPixels(), _pixelsN, midX, midY, nCols, nRows, topSegment._rotatedAngle, topSegment.zoomAmount - 8, topSegment.zoomWrap, topSegment.zoomMirror);
-    }
-    CRGBA *_pixelsO = topSegment.getPixels();
-    if (segO) {
-      _pixelsO = segO->getPixels();
-      if (segO->rotateSpeed != 8 || segO->zoomAmount != 8) {
-        _pixelsO = new CRGBA[oCols * oRows];
-        const int midX = oCols / 2;
-        const int midY = oRows / 2;
-        if (segO->rotateSpeed != 8) {
-          int angle = segO->_rotatedAngle;
-          angle += (segO->rotateSpeed-8) * speedAdjust;
+      if (zoomOrRotate) {
+        const int midX = nCols / 2;
+        const int midY = nRows / 2;
+        if (topSegment.rotateSpeed != 8) {
+          int angle = topSegment._rotatedAngle;
+          angle += (topSegment.rotateSpeed-8) * speedAdjust;
           while (angle < 0) angle += 3600;
           while (angle >= 3600) angle -= 3600;
-          segO->_rotatedAngle = angle;
+          topSegment._rotatedAngle = angle;
         } else {
-          segO->_rotatedAngle = 0;
+          topSegment._rotatedAngle = 0;
         }
-        RotateAndZoom(segO->getPixels(), _pixelsO, midX, midY, oCols, oRows, segO->_rotatedAngle, segO->zoomAmount - 8, segO->zoomWrap, segO->zoomMirror);
+        RotateAndZoom(topSegment.getPixels(), _pixelsN, midX, midY, nCols, nRows, topSegment._rotatedAngle, topSegment.zoomAmount - 8, topSegment.zoomWrap, topSegment.zoomMirror);
+      } else memcpy(_pixelsN, topSegment.getPixels(), nCols * nRows * sizeof(CRGBA));
+      if (topSegment.blurAmount) blur2D(_pixelsN, nCols, nRows, topSegment.blurAmount, topSegment.blurAmount);
+    }
+    CRGBA *_pixelsO = topSegment.getPixels();
+    bool zoomOrRotateO = false;
+    if (segO) {
+      zoomOrRotateO = segO->rotateSpeed != 8 || segO->zoomAmount != 8;
+      _pixelsO = segO->getPixels();
+      if (zoomOrRotateO || segO->blurAmount) {
+        _pixelsO = new CRGBA[oCols * oRows];
+        if (zoomOrRotateO) {
+          const int midX = oCols / 2;
+          const int midY = oRows / 2;
+          if (segO->rotateSpeed != 8) {
+            int angle = segO->_rotatedAngle;
+            angle += (segO->rotateSpeed-8) * speedAdjust;
+            while (angle < 0) angle += 3600;
+            while (angle >= 3600) angle -= 3600;
+            segO->_rotatedAngle = angle;
+          } else {
+            segO->_rotatedAngle = 0;
+          }
+          RotateAndZoom(segO->getPixels(), _pixelsO, midX, midY, oCols, oRows, segO->_rotatedAngle, segO->zoomAmount - 8, segO->zoomWrap, segO->zoomMirror);
+        } else memcpy(_pixelsO, segO->getPixels(), oCols * oRows * sizeof(CRGBA));
+        if (segO->blurAmount) blur2D(_pixelsO, oCols, oRows, segO->blurAmount, segO->blurAmount);
       }
     }
 
@@ -2035,8 +2078,8 @@ void WS2812FX::blendSegment(const Segment &topSegment, uint8_t *_pixelCCT) const
       }
     }
     // clean up
-    if (topSegment.rotateSpeed != 8 || topSegment.zoomAmount != 8) delete[] _pixelsN;
-    if (segO && (segO->rotateSpeed != 8 || segO->zoomAmount != 8)) delete[] _pixelsO;
+    if (segO && (zoomOrRotateO || segO->blurAmount)) delete[] _pixelsO;
+    if (zoomOrRotate || topSegment.blurAmount) delete[] _pixelsN;
   } else
 #endif
   {
@@ -2060,6 +2103,19 @@ void WS2812FX::blendSegment(const Segment &topSegment, uint8_t *_pixelCCT) const
       if (_pixelCCT) _pixelCCT[indx] = cct;
     };
 
+    CRGBA *_pixelsN = topSegment.getPixels();
+    if (topSegment.blurAmount) {
+      _pixelsN = new CRGBA[nLen];
+      memcpy(_pixelsN, topSegment.getPixels(), nLen * sizeof(CRGBA));
+      blur1D(_pixelsN, nLen, topSegment.blurAmount);
+    }
+    CRGBA *_pixelsO = topSegment.getPixels();
+    if (segO && segO->blurAmount) {
+      _pixelsO = new CRGBA[oLen];
+      memcpy(_pixelsO, segO->getPixels(), oLen * sizeof(CRGBA));
+      blur1D(_pixelsO, oLen, segO->blurAmount);
+    }
+
     // if we blend using "push" style we need to "shift" canvas to left/right/
     int offsetI = 0;
     switch (transitionStyle) {
@@ -2074,10 +2130,10 @@ void WS2812FX::blendSegment(const Segment &topSegment, uint8_t *_pixelCCT) const
 
       // get destination pixel data
       if (transitionStyle == TRANSITION_FADE) {
-        c_a = topSegment.getPixelColorRaw(i);
+        c_a = _pixelsN[i];
         if (segO && topSegment.mode != segO->mode && i < oLen) {
           // we need to blend old segment using fade as pixels are not clipped
-          CRGBA c_b = segO->getPixelColorRaw(i);
+          CRGBA c_b = _pixelsO[i];
           // workaround for global On/Off transition (prevent segment flashing with previous color)
           // (bri != briT) && !bri => from On to Off
           // (bri != briT) &&  bri => from Off to On
@@ -2094,21 +2150,21 @@ void WS2812FX::blendSegment(const Segment &topSegment, uint8_t *_pixelCCT) const
         // what follows is a workaround for On/Off transition (briOld == 0 || bri == 0)
         if (!((briOld == 0 || bri == 0) && !(clipped ^ (bool)bri))) {
           // if segment is in transition and pixel is clipped take old segment's pixel and opacity
-          const Segment *seg;
+          const CRGBA *_pixelsR;
           int vLen;
           if (clipped && segO) {
             o = segO->on ? segO->opacity : 0; // old segment is never in transition (_t == nullptr) so no need for currentBri()
             //cct = segO->cct;  // TODO: CCT would require same treatement as opacity
             vLen = oLen;
-            seg = segO;
+            _pixelsR = _pixelsO;
           } else {
             vLen = nLen;
-            seg = &topSegment;
+            _pixelsR = _pixelsN;
           }
           // if we blend using "push" style we need to "shift" source canvas to left or right
           if ((transitionStyle & TRANSITION_PUSH_MASK)) i = (i + vLen - offsetI) % vLen;
           // get clipped pixel from old segment or unclipped pixel from new segment
-          if (i < vLen) c_a = seg->getPixelColorRaw(i);
+          if (i < vLen) c_a = _pixelsR[i];
         }
       }
 
@@ -2125,6 +2181,9 @@ void WS2812FX::blendSegment(const Segment &topSegment, uint8_t *_pixelCCT) const
       if (applyGamma) c = NeoGammaWLEDMethod::Correct32(c); // gamma32Func is nullGama32() so we must use regular gamma function
       while (i < maxI) setMirroredPixel(i++, c, o);
     }
+    // cleanup
+    if (segO && segO->blurAmount) delete[] _pixelsO;
+    if (topSegment.blurAmount) delete[] _pixelsN;
   }
 
   transitionStyle = orgTS;
